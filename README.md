@@ -35,9 +35,18 @@ It's a static site — no build step.
   python3 -m http.server 8000
   # then visit http://localhost:8000
   ```
-- **Hosted:** push to `main` and GitHub Pages publishes it automatically
-  (see `.github/workflows/pages.yml`). Enable Pages → "GitHub Actions" in the
-  repo settings once.
+- **Hosted (Vercel):** it's a static site with no build step, so Vercel serves
+  it as-is. Two ways:
+  - **Dashboard (recommended):** at [vercel.com/new](https://vercel.com/new),
+    import this GitHub repo. Framework preset: **Other**; leave Build Command
+    empty and Output Directory as the root. Vercel auto-deploys on every push
+    and gives each branch/PR a preview URL.
+  - **CLI:** `npm i -g vercel`, then run `vercel` (preview) or `vercel --prod`
+    from the repo root.
+
+  `vercel.json` is already included — it sets a no-cache header on `sw.js` so
+  app updates roll out promptly, serves the manifest with the right content
+  type, and enables clean URLs.
 
 ## On your phone
 
