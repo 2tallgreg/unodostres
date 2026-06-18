@@ -1,10 +1,41 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <rect width="512" height="512" rx="112" fill="#0b0b0f"/>
-  <g transform="translate(256 256) rotate(-12)">
-    <rect x="-150" y="-200" width="300" height="400" rx="40" fill="#e4392f"/>
-    <ellipse cx="0" cy="0" rx="118" ry="190" fill="#fff" transform="rotate(20)"/>
-    <text x="0" y="0" font-family="Arial Black, Arial, sans-serif" font-weight="900"
-          font-size="150" fill="#e4392f" text-anchor="middle"
-          dominant-baseline="central" transform="rotate(-8)">1</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="38%" r="75%">
+      <stop offset="0%" stop-color="#2c2016"/>
+      <stop offset="100%" stop-color="#171009"/>
+    </radialGradient>
+  </defs>
+
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+
+  <!-- gold ring accent -->
+  <rect x="26" y="26" width="460" height="460" rx="92" fill="none" stroke="#e8b13a" stroke-opacity="0.18" stroke-width="3"/>
+
+  <!-- three fanned cards: uno (1) · dos (2) · tres (3) -->
+  <!-- left card · 1 · tomato -->
+  <g transform="translate(196 292) rotate(-21)">
+    <rect x="-72" y="-100" width="144" height="200" rx="20" fill="#f6ecda"/>
+    <rect x="-63" y="-91" width="126" height="182" rx="13" fill="#e1543f"/>
+    <ellipse cx="0" cy="0" rx="48" ry="90" fill="#f6ecda" transform="rotate(26)"/>
+    <text x="0" y="6" font-family="DejaVu Sans, Arial, sans-serif" font-weight="bold"
+          font-size="104" fill="#e1543f" text-anchor="middle" dominant-baseline="middle">1</text>
+  </g>
+
+  <!-- right card · 3 · teal -->
+  <g transform="translate(316 292) rotate(21)">
+    <rect x="-72" y="-100" width="144" height="200" rx="20" fill="#f6ecda"/>
+    <rect x="-63" y="-91" width="126" height="182" rx="13" fill="#3f93a6"/>
+    <ellipse cx="0" cy="0" rx="48" ry="90" fill="#f6ecda" transform="rotate(26)"/>
+    <text x="0" y="6" font-family="DejaVu Sans, Arial, sans-serif" font-weight="bold"
+          font-size="104" fill="#3f93a6" text-anchor="middle" dominant-baseline="middle">3</text>
+  </g>
+
+  <!-- center card · 2 · gold (front) -->
+  <g transform="translate(256 256) rotate(0)">
+    <rect x="-74" y="-104" width="148" height="208" rx="20" fill="#f6ecda"/>
+    <rect x="-65" y="-95" width="130" height="190" rx="13" fill="#e8b13a"/>
+    <ellipse cx="0" cy="0" rx="50" ry="94" fill="#f6ecda" transform="rotate(26)"/>
+    <text x="0" y="6" font-family="DejaVu Sans, Arial, sans-serif" font-weight="bold"
+          font-size="110" fill="#cf911e" text-anchor="middle" dominant-baseline="middle">2</text>
   </g>
 </svg>

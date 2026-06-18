@@ -1,7 +1,10 @@
-# 🃏 Uno Tracker
+# 🃏 Uno Dos Tres
 
-A perpetual Uno score tracker for people and groups — a much nicer replacement
-for keeping a running tally in the Notes app.
+**Perpetual game-night glory.** An Uno score tracker for people and groups — a
+much nicer replacement for keeping a running tally in the Notes app.
+
+Retro game-night styling, a three-fanned-cards logo (uno · dos · tres), and a
+warm dark theme.
 
 Built as a tiny, dependency-free web app that works great on a phone, can be
 added to your home screen, and works offline. Scores are stored locally in your
