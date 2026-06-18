@@ -108,22 +108,23 @@
     const byId = Object.fromEntries(rows.map((r) => [r.id, r]));
 
     for (const game of group.games) {
-      let max = -Infinity;
+      let min = Infinity;
       for (const p of group.players) {
         const v = Number(game.scores[p.id] || 0);
         if (byId[p.id]) byId[p.id].total += v;
-        if (v > max) max = v;
+        if (v < min) min = v;
       }
-      // A game "win" goes to whoever scored the most that round.
-      if (max > -Infinity) {
+      // Uno scoring: the round winner goes out with 0 — the LOWEST score wins.
+      if (min < Infinity) {
         for (const p of group.players) {
-          if (Number(game.scores[p.id] || 0) === max && byId[p.id]) {
+          if (Number(game.scores[p.id] || 0) === min && byId[p.id]) {
             byId[p.id].wins += 1;
           }
         }
       }
     }
-    rows.sort((a, b) => b.total - a.total);
+    // Lowest cumulative total is in the lead.
+    rows.sort((a, b) => a.total - b.total);
     return rows;
   }
 
@@ -189,7 +190,7 @@
             const games = g.games.length;
             const sub =
               g.players.map((p) => escapeHtml(p.name)).join(", ");
-            const leadTxt = leader
+            const leadTxt = g.games.length
               ? `${escapeHtml(leader.name)} leads · ${fmtNum(leader.total)}`
               : "No games yet";
             return `
@@ -223,7 +224,7 @@
 
     const lb = st
       .map((row, i) => {
-        const leader = i === 0 && row.total > 0;
+        const leader = i === 0 && totalGames > 0;
         return `
           <div class="lb-row ${leader ? "leader" : ""}">
             <div class="lb-rank">${i + 1}</div>
@@ -237,18 +238,21 @@
 
     // Target progress
     let targetBlock = "";
-    if (g.target && g.target > 0 && st.length) {
-      const top = st[0];
-      const pct = Math.min(100, Math.round((top.total / g.target) * 100));
-      const reached = top.total >= g.target;
+    if (g.target && g.target > 0 && st.length && totalGames > 0) {
+      const winner = st[0]; // lowest total = currently winning
+      const closest = st[st.length - 1]; // highest total = closest to ending the game
+      const pct = Math.min(100, Math.round((closest.total / g.target) * 100));
+      const reached = closest.total >= g.target;
       targetBlock = `
         <div class="target-bar"><div class="target-fill" style="width:${pct}%"></div></div>
         <div class="target-note ${reached ? "win" : ""}">${
         reached
-          ? `🎉 ${escapeHtml(top.name)} reached the ${fmtNum(g.target)} target!`
-          : `${escapeHtml(top.name)} · ${fmtNum(g.target - top.total)} to reach ${fmtNum(
-              g.target
-            )}`
+          ? `🏁 ${escapeHtml(closest.name)} hit ${fmtNum(g.target)} — ${escapeHtml(
+              winner.name
+            )} wins with the lowest score!`
+          : `Game ends at ${fmtNum(g.target)} · ${escapeHtml(closest.name)} is ${fmtNum(
+              g.target - closest.total
+            )} away`
       }</div>`;
     }
 
@@ -260,13 +264,13 @@
     } else {
       history = games
         .map((game) => {
-          let max = -Infinity;
+          let min = Infinity;
           for (const p of g.players)
-            max = Math.max(max, Number(game.scores[p.id] || 0));
+            min = Math.min(min, Number(game.scores[p.id] || 0));
           const parts = g.players
             .map((p) => {
               const v = Number(game.scores[p.id] || 0);
-              const win = v === max && max > 0;
+              const win = v === min;
               return `<span class="${win ? "winner" : ""}">${escapeHtml(
                 p.name
               )} <span class="pts">${fmtNum(v)}</span></span>`;
@@ -366,9 +370,9 @@
         </div>
       </div>
       <div class="field">
-        <label>Win target (optional)</label>
+        <label>Game-over score (optional)</label>
         <input type="number" data-target placeholder="e.g. 500 — leave blank for endless" inputmode="numeric" />
-        <div class="hint">Set a finish line, or leave blank to keep a perpetual tally.</div>
+        <div class="hint">When anyone reaches this, the game ends and the lowest total wins. Leave blank to keep a perpetual tally.</div>
       </div>
       <div class="actions">
         <button class="btn ghost" data-close-sheet>Cancel</button>
@@ -447,7 +451,7 @@
       <div class="field">
         <label>Points this game</label>
         <div class="card pad-0" style="margin:0">${rows}</div>
-        <div class="hint">Enter each player’s points for this round. Leave blank for 0.</div>
+        <div class="hint">The round winner goes out with <strong>0</strong>; everyone else adds up the cards left in their hand. Lowest total wins.</div>
       </div>
       <div class="actions">
         ${
@@ -503,7 +507,7 @@
       `
       <h2>${escapeHtml(group.name)}</h2>
       <div class="menu-item" data-mi="edit"><span class="mi-icon">✏️</span> Edit name &amp; players</div>
-      <div class="menu-item" data-mi="target"><span class="mi-icon">🎯</span> Win target ${
+      <div class="menu-item" data-mi="target"><span class="mi-icon">🎯</span> Game-over score ${
         group.target ? "· " + fmtNum(group.target) : "· off"
       }</div>
       <div class="menu-item" data-mi="export"><span class="mi-icon">⬇️</span> Export backup (JSON)</div>
@@ -538,13 +542,13 @@
   function targetSheet(group) {
     openSheet(
       `
-      <h2>Win target</h2>
+      <h2>Game-over score</h2>
       <div class="field">
-        <label>Target score</label>
+        <label>Game ends at</label>
         <input type="number" data-target inputmode="numeric" value="${
           group.target || ""
         }" placeholder="e.g. 500" />
-        <div class="hint">Leave blank for an endless, perpetual tally.</div>
+        <div class="hint">When anyone reaches this, the lowest total wins. Leave blank for an endless tally.</div>
       </div>
       <div class="actions">
         <button class="btn ghost" data-close-sheet>Cancel</button>
