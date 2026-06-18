@@ -12,11 +12,13 @@ browser, with one-tap JSON backup/export.
 - **Groups** — a named set of players (e.g. *Greg & Jill*). Each group keeps its
   own perpetual tally, so different crews never mix scores.
 - **Perpetual leaderboard** — cumulative totals per person, with games-won
-  counts and a 👑 for whoever's ahead.
-- **Add a game in seconds** — just enter each player's points for the round;
-  totals update automatically (exactly like the `+43` running sums in Notes).
-- **Optional win target** — set a finish line per group (e.g. 500) or leave it
-  blank for an endless tally. Progress bar shows who's closing in.
+  counts and a 👑 for whoever's ahead. **Lowest score wins** (Uno scoring).
+- **Add a game in seconds** — the round winner goes out with **0**; everyone
+  else adds up the cards left in their hand. Totals update automatically (like
+  the running sums in Notes).
+- **Optional game-over score** — set a threshold per group (e.g. 500); when
+  anyone reaches it the game ends and the lowest total wins. Leave it blank for
+  an endless tally. Progress bar shows who's closest to ending it.
 - **Game history** — tap any game to edit or delete it; totals recompute.
 - **Backup & restore** — export/import JSON to keep a backup or move to another
   device.
@@ -24,7 +26,8 @@ browser, with one-tap JSON backup/export.
   offline experience.
 
 Comes pre-seeded with the **Greg & Jill** group carried over from Notes
-(Jill 1,519 · Greg 1,305) so you can pick up right where you left off.
+(Jill 1,519 · Greg 1,305 — so Greg is currently winning) so you can pick up
+right where you left off.
 
 ## Run it
 
