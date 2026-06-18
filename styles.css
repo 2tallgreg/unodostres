@@ -1,20 +1,22 @@
 :root {
-  --bg: #0b0b0f;
-  --surface: #16161d;
-  --surface-2: #1f1f29;
-  --surface-3: #2a2a36;
-  --border: #2e2e3a;
-  --text: #f4f4f6;
-  --muted: #9a9aa8;
-  --accent: #f5c518;        /* uno yellow, like the Notes highlight */
-  --red: #e4392f;
-  --green: #2fbf4f;
-  --blue: #2f7be4;
-  --yellow: #f5c518;
-  --danger: #e4392f;
+  --bg: #171009;            /* warm espresso black */
+  --surface: #241a12;
+  --surface-2: #2f231a;
+  --surface-3: #3d2e21;
+  --border: #3a2c1f;
+  --text: #f6ecda;          /* warm cream */
+  --muted: #b29a82;         /* warm taupe */
+  --accent: #e8b13a;        /* retro gold/mustard */
+  --red: #e1543f;           /* retro tomato */
+  --green: #6aa55a;         /* avocado */
+  --blue: #3f93a6;          /* retro teal */
+  --yellow: #e8b13a;
+  --danger: #e1543f;
+  --on-accent: #2a1d00;     /* text on gold */
+  --font-display: "Fraunces", Georgia, "Times New Roman", serif;
   --radius: 16px;
   --radius-sm: 11px;
-  --shadow: 0 6px 24px rgba(0, 0, 0, 0.45);
+  --shadow: 0 6px 24px rgba(0, 0, 0, 0.5);
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
 }
@@ -48,9 +50,10 @@ html, body {
   min-height: 38px;
 }
 .topbar .title {
-  font-size: 30px;
-  font-weight: 800;
-  letter-spacing: -0.5px;
+  font-family: var(--font-display);
+  font-size: 28px;
+  font-weight: 900;
+  letter-spacing: -0.3px;
   margin: 0;
   flex: 1;
   min-width: 0;
@@ -59,6 +62,37 @@ html, body {
   white-space: nowrap;
 }
 .topbar .title .accent { color: var(--accent); }
+
+/* ---------- Brand header (home) ---------- */
+.brand-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 20px;
+}
+.brand {
+  font-family: var(--font-display);
+  font-weight: 900;
+  font-style: italic;
+  font-size: 38px;
+  line-height: 0.98;
+  letter-spacing: -0.5px;
+  margin: 0;
+}
+.brand .uno { color: var(--red); }
+.brand .dos { color: var(--accent); }
+.brand .tres { color: var(--blue); }
+.tagline {
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: 0.2px;
+  margin-top: 6px;
+}
+
+/* Display font for sheet titles too */
+.sheet h2 { font-family: var(--font-display); font-style: italic; }
 
 .icon-btn {
   appearance: none;
@@ -93,7 +127,7 @@ html, body {
   transition: transform 0.08s, background 0.15s, opacity 0.15s;
 }
 .btn:active { transform: scale(0.97); }
-.btn.primary { background: var(--accent); color: #1a1500; }
+.btn.primary { background: var(--accent); color: var(--on-accent); }
 .btn.danger { background: transparent; color: var(--danger); }
 .btn.ghost { background: transparent; color: var(--muted); }
 .btn.block { display: block; width: 100%; }
@@ -149,7 +183,7 @@ html, body {
   justify-content: center;
   font-weight: 800;
   font-size: 18px;
-  color: #1a1500;
+  color: var(--on-accent);
 }
 .group-row .meta { flex: 1; min-width: 0; }
 .group-row .meta .name { font-weight: 700; font-size: 18px; }
@@ -272,7 +306,7 @@ input[type="number"] { font-variant-numeric: tabular-nums; }
   transform: translateX(-50%);
   bottom: calc(var(--safe-bottom) + 22px);
   background: var(--accent);
-  color: #1a1500;
+  color: var(--on-accent);
   border: none;
   border-radius: 999px;
   padding: 16px 26px;
@@ -353,4 +387,47 @@ input[type="number"] { font-variant-numeric: tabular-nums; }
 }
 
 .hint { color: var(--muted); font-size: 14px; margin: 6px 2px 0; }
+.hint strong { color: var(--text); }
 .row-between { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+
+/* ---------- Launch splash ---------- */
+#splash {
+  position: fixed;
+  inset: 0;
+  z-index: 500;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background:
+    radial-gradient(120% 90% at 50% 35%, #2c2016 0%, var(--bg) 70%);
+  transition: opacity 0.45s ease;
+}
+#splash.hide { opacity: 0; pointer-events: none; }
+.splash-inner { text-align: center; padding: 24px; }
+.splash-logo {
+  width: 108px;
+  height: 108px;
+  border-radius: 26px;
+  box-shadow: var(--shadow);
+  animation: splash-pop 0.5s cubic-bezier(0.2, 0.9, 0.3, 1.2) both;
+}
+.splash-brand {
+  font-family: var(--font-display);
+  font-style: italic;
+  font-weight: 900;
+  font-size: 32px;
+  color: var(--text);
+  margin-top: 18px;
+  letter-spacing: -0.3px;
+}
+.splash-tag {
+  color: var(--accent);
+  font-weight: 700;
+  font-size: 14px;
+  letter-spacing: 0.3px;
+  margin-top: 6px;
+}
+@keyframes splash-pop {
+  from { transform: scale(0.7) translateY(8px); opacity: 0; }
+  to { transform: scale(1) translateY(0); opacity: 1; }
+}

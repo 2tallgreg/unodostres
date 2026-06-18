@@ -5,7 +5,7 @@
   "use strict";
 
   const STORE_KEY = "unotracker.v1";
-  const UNO_COLORS = ["#e4392f", "#f5c518", "#2fbf4f", "#2f7be4"];
+  const UNO_COLORS = ["#e1543f", "#e8b13a", "#6aa55a", "#3f93a6"];
 
   /* ---------------- State ---------------- */
 
@@ -209,8 +209,11 @@
     }
 
     app.innerHTML = `
-      <div class="topbar">
-        <h1 class="title"><span class="accent">Uno</span> Tracker</h1>
+      <div class="brand-header">
+        <div>
+          <h1 class="brand"><span class="uno">Uno</span> <span class="dos">Dos</span> <span class="tres">Tres</span></h1>
+          <div class="tagline">Perpetual game-night glory</div>
+        </div>
         <button class="icon-btn" data-action="menu-home" aria-label="Menu">⋯</button>
       </div>
       ${body}
@@ -796,4 +799,14 @@
   /* ---------------- Boot ---------------- */
 
   render();
+
+  // Dismiss the branded launch splash once the UI is up.
+  const splash = document.getElementById("splash");
+  if (splash) {
+    const hide = () => {
+      splash.classList.add("hide");
+      setTimeout(() => splash.remove(), 500);
+    };
+    setTimeout(hide, 750);
+  }
 })();
