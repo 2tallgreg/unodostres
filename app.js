@@ -779,6 +779,15 @@
   /* ---------------- Service worker ---------------- */
 
   if ("serviceWorker" in navigator) {
+    // Whether a worker was already controlling this page when it loaded.
+    // Used to avoid a needless reload on the very first install.
+    const hadController = !!navigator.serviceWorker.controller;
+    let refreshing = false;
+    navigator.serviceWorker.addEventListener("controllerchange", () => {
+      if (!hadController || refreshing) return;
+      refreshing = true;
+      window.location.reload();
+    });
     window.addEventListener("load", () => {
       navigator.serviceWorker.register("sw.js").catch(() => {});
     });
