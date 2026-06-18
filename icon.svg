@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="112" fill="#0b0b0f"/>
+  <g transform="translate(256 256) rotate(-12)">
+    <rect x="-150" y="-200" width="300" height="400" rx="40" fill="#e4392f"/>
+    <ellipse cx="0" cy="0" rx="118" ry="190" fill="#fff" transform="rotate(20)"/>
+    <text x="0" y="0" font-family="Arial Black, Arial, sans-serif" font-weight="900"
+          font-size="150" fill="#e4392f" text-anchor="middle"
+          dominant-baseline="central" transform="rotate(-8)">1</text>
+  </g>
+</svg>
