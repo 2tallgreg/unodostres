@@ -1,0 +1,11 @@
+{
+  "name": "unodostres",
+  "private": true,
+  "type": "module",
+  "description": "Uno Dos Tres — score tracker with accounts and cloud sync.",
+  "dependencies": {
+    "@neondatabase/serverless": "^0.10.4",
+    "bcryptjs": "^2.4.3",
+    "jose": "^5.9.6"
+  }
+}

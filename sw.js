@@ -1,7 +1,7 @@
 /* Offline cache for the Uno Tracker app shell.
    Network-first for same-origin requests so new deploys show up immediately,
    falling back to the cache only when offline. */
-const CACHE = "uno-tracker-v3";
+const CACHE = "uno-tracker-v4";
 const ASSETS = [
   "./",
   "./index.html",
@@ -31,7 +31,10 @@ self.addEventListener("activate", (e) => {
 self.addEventListener("fetch", (e) => {
   const req = e.request;
   if (req.method !== "GET") return;
-  if (new URL(req.url).origin !== self.location.origin) return;
+  const url = new URL(req.url);
+  if (url.origin !== self.location.origin) return;
+  // Never cache the API — account data must always be live.
+  if (url.pathname.startsWith("/api/")) return;
 
   // Network-first: fetch the freshest copy, fall back to cache when offline.
   e.respondWith(

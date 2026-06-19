@@ -6,12 +6,17 @@ much nicer replacement for keeping a running tally in the Notes app.
 Retro game-night styling, a three-fanned-cards logo (uno · dos · tres), and a
 warm dark theme.
 
-Built as a tiny, dependency-free web app that works great on a phone, can be
-added to your home screen, and works offline. Scores are stored locally in your
-browser, with one-tap JSON backup/export.
+Works great on a phone, can be added to your home screen, and works offline.
+It's **local-first**: your browser holds an offline cache, and an **account**
+(email login) syncs your groups to the cloud so players share one tally across
+devices.
 
 ## Features
 
+- **Accounts & cloud sync** — log in with an email; your groups follow you to any
+  device. Local-first, so it keeps working offline and syncs when you reconnect.
+- **Sharing** — share a group with someone by their email; once they log in with
+  it, they see and edit the same tally. The owner controls who's invited.
 - **Groups** — a named set of players (e.g. *Greg & Jill*). Each group keeps its
   own perpetual tally, so different crews never mix scores.
 - **Perpetual leaderboard** — cumulative totals per person, with games-won
@@ -28,19 +33,24 @@ browser, with one-tap JSON backup/export.
 - **Installable PWA** — "Add to Home Screen" on iOS/Android for an app-like,
   offline experience.
 
-Comes pre-seeded with the **Greg & Jill** group carried over from Notes
-(Jill 1,519 · Greg 1,305 — so Greg is currently winning) so you can pick up
-right where you left off.
+The first time you log in, any groups already saved on the device (such as the
+**Greg & Jill** carry-over from Notes) are uploaded to your account so nothing
+is lost.
 
 ## Run it
 
-It's a static site — no build step.
+The frontend is plain static files; the sync API is Vercel Functions.
 
-- **Locally:** open `index.html`, or serve the folder:
+- **Locally (with sync):** use the Vercel CLI so the `api/` functions run:
   ```sh
-  python3 -m http.server 8000
-  # then visit http://localhost:8000
+  npm i -g vercel
+  vercel dev
   ```
+  You'll need `DATABASE_URL` and `AUTH_SECRET` set (a `.env` file or
+  `vercel env pull`). Without them, login/sync are unavailable but the UI still
+  loads from cache offline.
+- **Static only (no login):** `python3 -m http.server 8000` serves the UI, but
+  the API calls won't work, so you'll see the offline/login state.
 - **Hosted (Vercel):** it's a static site with no build step, so Vercel serves
   it as-is. Two ways:
   - **Dashboard (recommended):** at [vercel.com/new](https://vercel.com/new),
@@ -54,18 +64,34 @@ It's a static site — no build step.
   app updates roll out promptly, serves the manifest with the right content
   type, and enables clean URLs.
 
+## Cloud sync setup (Vercel)
+
+Sync uses **Vercel Functions** (under `api/`) backed by a **Neon Postgres**
+database. Two one-time steps in the Vercel dashboard:
+
+1. **Add a database.** Project → **Storage** → **Create Database** → **Neon
+   (Postgres)** → connect it to this project. Vercel injects a `DATABASE_URL`
+   environment variable automatically. (Neon's free tier is plenty.)
+2. **Add an auth secret.** Project → **Settings** → **Environment Variables** →
+   add `AUTH_SECRET` set to a long random string (e.g. the output of
+   `openssl rand -base64 32`). This signs login sessions.
+
+Redeploy after adding them. Tables (`users`, `groups`) are created automatically
+on first request. No build step or external services beyond Vercel + Neon.
+
 ## On your phone
 
 1. Open the hosted URL in Safari (iOS) or Chrome (Android).
 2. Share → **Add to Home Screen**.
-3. Launch it like an app. Data stays on that device — use **⋯ → Export** to back
-   up or transfer.
+3. Launch it like an app and log in. Your groups sync automatically; **⋯ →
+   Export** still gives you a personal JSON backup anytime.
 
 ## Data & privacy
 
-Everything lives in your browser's `localStorage` on the device you use. Nothing
-is sent anywhere. Clearing site data (or switching browsers/devices) starts
-fresh — export a backup first if you want to keep your history.
+Group data is stored in your Neon database and cached in your browser for offline
+use. Passwords are hashed (bcrypt); sessions are a signed, HttpOnly cookie.
+Groups are visible only to their owner and the emails they're shared with.
+Conflict handling is last-write-wins per group, which is fine for casual play.
 
 ## Project layout
 
@@ -73,7 +99,10 @@ fresh — export a backup first if you want to keep your history.
 | --- | --- |
 | `index.html` | App shell |
 | `styles.css` | Dark, mobile-first styling |
-| `app.js` | All app logic (state, routing, rendering, sheets) |
+| `app.js` | Client logic (state, routing, rendering, sheets, auth + sync) |
+| `api/` | Vercel Functions: `auth/*` (signup/login/logout/me) and `groups.js` (pull/sync) |
+| `api/_lib/` | Shared server helpers (DB, auth/JWT, HTTP) |
+| `package.json` | Server dependencies (Neon driver, bcryptjs, jose) |
 | `manifest.webmanifest` | PWA metadata |
-| `sw.js` | Service worker for offline use |
+| `sw.js` | Service worker for offline use (bypasses `/api`) |
 | `icon.svg` | App icon |

@@ -1,10 +1,13 @@
-/* Uno Tracker — perpetual score keeping for people & groups.
-   Pure vanilla JS, no dependencies. Data lives in localStorage. */
+/* Uno Dos Tres — perpetual score keeping for people & groups.
+   Vanilla JS. Local-first: localStorage is the offline cache, and an account
+   (email login) syncs groups to the cloud so players share one tally. */
 
 (function () {
   "use strict";
 
   const STORE_KEY = "unotracker.v1";
+  const EMAIL_KEY = "unodostres.email";
+  const DEL_KEY = "unodostres.deleted";
   const UNO_COLORS = ["#e1543f", "#e8b13a", "#6aa55a", "#3f93a6"];
 
   /* ---------------- State ---------------- */
@@ -13,41 +16,11 @@
     return Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
   }
 
-  function defaultState() {
-    // Seed with the carry-over from the Notes app: Jill & Greg.
-    const jill = { id: uid(), name: "Jill" };
-    const greg = { id: uid(), name: "Greg" };
-    return {
-      version: 1,
-      groups: [
-        {
-          id: uid(),
-          name: "Greg & Jill",
-          target: 500,
-          players: [jill, greg],
-          games: [
-            {
-              id: uid(),
-              date: todayISO(),
-              note: "Carried over from Notes",
-              scores: { [jill.id]: 1519, [greg.id]: 1305 },
-            },
-          ],
-        },
-      ],
-    };
-  }
-
-  function load() {
+  function loadState() {
     try {
       const raw = localStorage.getItem(STORE_KEY);
-      if (!raw) {
-        const seeded = defaultState();
-        save(seeded);
-        return seeded;
-      }
+      if (!raw) return { version: 1, groups: [] };
       const parsed = JSON.parse(raw);
-      // light migration / safety
       if (!parsed.groups) parsed.groups = [];
       return parsed;
     } catch (e) {
@@ -56,11 +29,153 @@
     }
   }
 
-  function save(s) {
-    localStorage.setItem(STORE_KEY, JSON.stringify(s));
+  function cacheLocal() {
+    try {
+      localStorage.setItem(STORE_KEY, JSON.stringify(state));
+    } catch (e) {}
   }
 
-  let state = load();
+  let state = loadState();
+  let session = localStorage.getItem(EMAIL_KEY) || null; // last-known account email
+  let deletedIds = (() => {
+    try {
+      return JSON.parse(localStorage.getItem(DEL_KEY)) || [];
+    } catch {
+      return [];
+    }
+  })();
+  let online = navigator.onLine;
+  let pushTimer = null;
+  let syncing = false;
+
+  // A local change: cache immediately, then sync to the cloud (debounced).
+  function save() {
+    cacheLocal();
+    schedulePush();
+  }
+
+  /* ---------------- Cloud sync ---------------- */
+
+  async function api(path, opts = {}) {
+    const res = await fetch(path, {
+      method: opts.method || "GET",
+      headers: opts.body ? { "Content-Type": "application/json" } : undefined,
+      body: opts.body ? JSON.stringify(opts.body) : undefined,
+      credentials: "same-origin",
+    });
+    let data = null;
+    try {
+      data = await res.json();
+    } catch {}
+    if (!res.ok) {
+      const err = new Error((data && data.error) || `Request failed (${res.status})`);
+      err.status = res.status;
+      throw err;
+    }
+    return data;
+  }
+
+  const Auth = {
+    me: () => api("/api/auth/me"),
+    login: (email, password) => api("/api/auth/login", { method: "POST", body: { email, password } }),
+    signup: (email, password) => api("/api/auth/signup", { method: "POST", body: { email, password } }),
+    logout: () => api("/api/auth/logout", { method: "POST" }),
+  };
+
+  function setSession(email) {
+    session = email || null;
+    if (email) localStorage.setItem(EMAIL_KEY, email);
+    else localStorage.removeItem(EMAIL_KEY);
+  }
+
+  function persistDeleted() {
+    try {
+      localStorage.setItem(DEL_KEY, JSON.stringify(deletedIds));
+    } catch {}
+  }
+
+  function applyServerGroups(groups) {
+    state.groups = Array.isArray(groups) ? groups : [];
+    cacheLocal();
+  }
+
+  function modalOpen() {
+    return !!(modalRoot && modalRoot.innerHTML.trim());
+  }
+
+  function schedulePush() {
+    persistDeleted();
+    if (!session) return; // signed out → local cache only
+    clearTimeout(pushTimer);
+    pushTimer = setTimeout(pushNow, 800);
+  }
+
+  async function pushNow() {
+    if (!session || syncing) return;
+    syncing = true;
+    try {
+      const resp = await api("/api/groups", {
+        method: "POST",
+        body: { groups: state.groups, deletedIds },
+      });
+      deletedIds = [];
+      persistDeleted();
+      setOnline(true);
+      // Adopt the server's view only when the user isn't mid-edit in a sheet.
+      if (resp && resp.groups && !modalOpen()) applyServerGroups(resp.groups);
+    } catch (err) {
+      if (err.status === 401) handleSignedOut();
+      else setOnline(false);
+    } finally {
+      syncing = false;
+    }
+  }
+
+  async function pull() {
+    if (!session) return;
+    try {
+      const resp = await api("/api/groups");
+      setOnline(true);
+      if (resp && resp.groups && !modalOpen()) {
+        applyServerGroups(resp.groups);
+        if (route().view !== "auth") render();
+      }
+    } catch (err) {
+      if (err.status === 401) handleSignedOut();
+      else setOnline(false);
+    }
+  }
+
+  function setOnline(v) {
+    if (online === v) return;
+    online = v;
+    renderBanner();
+  }
+
+  function renderBanner() {
+    let b = document.getElementById("net-banner");
+    if (online) {
+      if (b) b.remove();
+      return;
+    }
+    if (!b) {
+      b = document.createElement("div");
+      b.id = "net-banner";
+      b.className = "net-banner";
+      document.body.appendChild(b);
+    }
+    b.textContent = "● Offline — changes are saved here and sync when you reconnect.";
+  }
+
+  function handleSignedOut() {
+    setSession(null);
+    renderAuth("Your session expired — please log in again.");
+  }
+
+  // Owner check that also works for groups created locally before first sync.
+  function isOwner(g) {
+    return !g.ownerEmail || g.ownerEmail === session || g.isOwner === true;
+  }
 
   /* ---------------- Helpers ---------------- */
 
@@ -150,11 +265,23 @@
 
   window.addEventListener("hashchange", render);
 
+  // Enter submits the auth form.
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && e.target.closest && e.target.closest(".auth-card")) {
+      e.preventDefault();
+      submitAuth();
+    }
+  });
+
   /* ---------------- Rendering ---------------- */
 
   const app = document.getElementById("app");
 
   function render() {
+    if (!session) {
+      renderAuth();
+      return;
+    }
     const r = route();
     if (r.view === "group") {
       const g = getGroup(r.id);
@@ -193,13 +320,16 @@
             const leadTxt = g.games.length
               ? `${escapeHtml(leader.name)} leads · ${fmtNum(leader.total)}`
               : "No games yet";
+            const shared = (g.members && g.members.length) || g.isOwner === false;
             return `
               <div class="group-row" data-go="#/g/${encodeURIComponent(g.id)}">
                 <div class="group-badge" style="background:${colorFor(g.id)}">${escapeHtml(
               initials(g.name)
             )}</div>
                 <div class="meta">
-                  <div class="name">${escapeHtml(g.name)}</div>
+                  <div class="name">${escapeHtml(g.name)}${
+              shared ? ' <span class="shared-tag">shared</span>' : ""
+            }</div>
                   <div class="sub">${games} game${games === 1 ? "" : "s"} · ${leadTxt}</div>
                 </div>
                 <div class="chev">›</div>
@@ -410,6 +540,9 @@
             target: target || null,
             players: players.map((n) => ({ id: uid(), name: n })),
             games: [],
+            members: [],
+            ownerEmail: session,
+            isOwner: true,
           };
           state.groups.push(group);
           save(state);
@@ -506,6 +639,8 @@
   /* ---------------- Sheets: Group menu / edit ---------------- */
 
   function groupMenuSheet(group) {
+    const owner = isOwner(group);
+    const shareCount = (group.members || []).length;
     openSheet(
       `
       <h2>${escapeHtml(group.name)}</h2>
@@ -513,8 +648,17 @@
       <div class="menu-item" data-mi="target"><span class="mi-icon">🎯</span> Game-over score ${
         group.target ? "· " + fmtNum(group.target) : "· off"
       }</div>
+      <div class="menu-item" data-mi="share"><span class="mi-icon">👥</span> ${
+        owner
+          ? `Share group ${shareCount ? "· " + shareCount + " invited" : ""}`
+          : "Sharing"
+      }</div>
       <div class="menu-item" data-mi="export"><span class="mi-icon">⬇️</span> Export backup (JSON)</div>
-      <div class="menu-item danger" data-mi="delete"><span class="mi-icon">🗑️</span> Delete group</div>
+      ${
+        owner
+          ? `<div class="menu-item danger" data-mi="delete"><span class="mi-icon">🗑️</span> Delete group</div>`
+          : `<div class="menu-item danger" data-mi="leave"><span class="mi-icon">🚪</span> Leave group</div>`
+      }
     `,
       (sheet) => {
         sheet.querySelectorAll("[data-mi]").forEach((el) => {
@@ -522,12 +666,14 @@
             const mi = el.dataset.mi;
             if (mi === "edit") editGroupSheet(group);
             else if (mi === "target") targetSheet(group);
+            else if (mi === "share") shareSheet(group);
             else if (mi === "export") { exportData(); closeSheet(); }
             else if (mi === "delete") {
               confirmSheet(
                 `Delete “${group.name}”?`,
-                "All its games and scores will be permanently removed.",
+                "All its games and scores will be permanently removed for everyone it's shared with.",
                 () => {
+                  deletedIds.push(group.id);
                   state.groups = state.groups.filter((x) => x.id !== group.id);
                   save(state);
                   closeSheet();
@@ -535,8 +681,90 @@
                   toast("Group deleted");
                 }
               );
+            } else if (mi === "leave") {
+              // Just drop it from this device; the owner still has it.
+              state.groups = state.groups.filter((x) => x.id !== group.id);
+              cacheLocal();
+              closeSheet();
+              go("#/");
+              toast("Left group");
             }
           });
+        });
+      }
+    );
+  }
+
+  function shareSheet(group) {
+    const owner = isOwner(group);
+    const render = (sheet) => {
+      const members = group.members || [];
+      const list = members.length
+        ? members
+            .map(
+              (m, i) =>
+                `<span class="player-chip">${escapeHtml(m)}${
+                  owner ? `<span class="x" data-rm="${i}">✕</span>` : ""
+                }</span>`
+            )
+            .join("")
+        : `<span class="hint">No one yet${owner ? " — add an email below." : "."}</span>`;
+      sheet.querySelector("[data-members]").innerHTML = list;
+    };
+
+    openSheet(
+      `
+      <h2>Share “${escapeHtml(group.name)}”</h2>
+      ${
+        group.ownerEmail
+          ? `<p class="hint" style="margin:0 0 12px">Owner: <strong>${escapeHtml(group.ownerEmail)}</strong></p>`
+          : ""
+      }
+      <div class="field">
+        <label>Shared with</label>
+        <div data-members style="margin-bottom:8px"></div>
+        ${
+          owner
+            ? `<div class="add-player-inline">
+                 <input type="email" data-invite inputmode="email" placeholder="friend@example.com" />
+                 <button class="btn" data-add-invite>Add</button>
+               </div>
+               <div class="hint">They'll see this group when they log in with that email. Make sure they've created an account with it.</div>`
+            : `<div class="hint">Only the owner can change who this is shared with.</div>`
+        }
+      </div>
+      <div class="actions">
+        <button class="btn primary" data-close-sheet>Done</button>
+      </div>
+    `,
+      (sheet) => {
+        render(sheet);
+        if (!owner) return;
+        const input = sheet.querySelector("[data-invite]");
+        const add = () => {
+          const v = (input.value || "").trim().toLowerCase();
+          if (!v) return;
+          if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v)) { toast("Enter a valid email"); return; }
+          if (v === (group.ownerEmail || session)) { toast("That's the owner"); return; }
+          group.members = group.members || [];
+          if (!group.members.includes(v)) group.members.push(v);
+          input.value = "";
+          input.focus();
+          save(state);
+          render(sheet);
+          toast("Shared");
+        };
+        sheet.querySelector("[data-add-invite]").addEventListener("click", add);
+        input.addEventListener("keydown", (e) => {
+          if (e.key === "Enter") { e.preventDefault(); add(); }
+        });
+        sheet.querySelector("[data-members]").addEventListener("click", (e) => {
+          const rm = e.target.closest("[data-rm]");
+          if (rm) {
+            group.members.splice(Number(rm.dataset.rm), 1);
+            save(state);
+            render(sheet);
+          }
         });
       }
     );
@@ -640,14 +868,16 @@
 
   /* ---------------- Confirm sheet ---------------- */
 
-  function confirmSheet(title, body, onConfirm) {
+  function confirmSheet(title, body, onConfirm, confirmLabel) {
     openSheet(
       `
       <h2>${escapeHtml(title)}</h2>
       <p style="color:var(--muted);margin:0 0 4px">${escapeHtml(body)}</p>
       <div class="actions">
         <button class="btn ghost" data-close-sheet>Cancel</button>
-        <button class="btn" style="background:var(--danger);color:#fff" data-confirm>Delete</button>
+        <button class="btn" style="background:var(--danger);color:#fff" data-confirm>${escapeHtml(
+          confirmLabel || "Delete"
+        )}</button>
       </div>
     `,
       (sheet) => {
@@ -661,10 +891,18 @@
   function homeMenuSheet() {
     openSheet(
       `
-      <h2>Data &amp; backup</h2>
+      <h2>Account &amp; data</h2>
+      ${
+        session
+          ? `<p class="hint" style="margin:0 0 12px">Signed in as <strong>${escapeHtml(session)}</strong>${
+              online ? "" : " · offline"
+            }</p>`
+          : ""
+      }
       <div class="menu-item" data-mi="export"><span class="mi-icon">⬇️</span> Export backup (JSON)</div>
       <div class="menu-item" data-mi="import"><span class="mi-icon">⬆️</span> Import backup</div>
-      <p class="hint" style="margin-top:16px">Scores are stored only on this device/browser. Export regularly to keep a backup, or to move data to another phone.</p>
+      <div class="menu-item danger" data-mi="logout"><span class="mi-icon">🚪</span> Log out</div>
+      <p class="hint" style="margin-top:16px">Scores sync to your account, so you and anyone you share a group with see the same tally across devices. Export anytime for a personal backup.</p>
     `,
       (sheet) => {
         sheet.querySelector('[data-mi="export"]').addEventListener("click", () => {
@@ -674,6 +912,24 @@
         sheet.querySelector('[data-mi="import"]').addEventListener("click", () => {
           closeSheet();
           importData();
+        });
+        sheet.querySelector('[data-mi="logout"]').addEventListener("click", () => {
+          confirmSheet(
+            "Log out?",
+            "This device will stop syncing and your local copy will be cleared. Your data stays safe in your account.",
+            async () => {
+              try { await Auth.logout(); } catch (e) {}
+              setSession(null);
+              state = { version: 1, groups: [] };
+              deletedIds = [];
+              cacheLocal();
+              persistDeleted();
+              closeSheet();
+              go("#/");
+              renderAuth();
+            },
+            "Log out"
+          );
         });
       }
     );
@@ -749,6 +1005,17 @@
       return;
     }
 
+    // Auth screen
+    const tab = e.target.closest("[data-auth-tab]");
+    if (tab) {
+      const em = app.querySelector("[data-email]");
+      if (em) authDraftEmail = em.value;
+      authMode = tab.dataset.authTab;
+      renderAuth();
+      return;
+    }
+    if (e.target.closest("[data-auth-submit]")) { submitAuth(); return; }
+
     const goEl = e.target.closest("[data-go]");
     if (goEl) { go(goEl.dataset.go); return; }
 
@@ -796,17 +1063,119 @@
     });
   }
 
+  /* ---------------- Auth screen ---------------- */
+
+  let authMode = "login";
+  let authDraftEmail = "";
+
+  function renderAuth(err) {
+    app.innerHTML = `
+      <div class="auth">
+        <img class="auth-logo" src="icon.svg" width="84" height="84" alt="" />
+        <h1 class="brand auth-brand"><span class="uno">Uno</span> <span class="dos">Dos</span> <span class="tres">Tres</span></h1>
+        <div class="tagline auth-tag">Perpetual game-night glory</div>
+        <div class="card auth-card">
+          <div class="seg">
+            <button class="seg-btn ${authMode === "login" ? "on" : ""}" data-auth-tab="login">Log in</button>
+            <button class="seg-btn ${authMode === "signup" ? "on" : ""}" data-auth-tab="signup">Sign up</button>
+          </div>
+          <div class="field">
+            <label>Email</label>
+            <input type="email" data-email autocomplete="email" inputmode="email" placeholder="you@example.com" value="${escapeHtml(authDraftEmail)}" />
+          </div>
+          <div class="field">
+            <label>Password</label>
+            <input type="password" data-password autocomplete="${authMode === "signup" ? "new-password" : "current-password"}" placeholder="${authMode === "signup" ? "At least 8 characters" : "Your password"}" />
+          </div>
+          ${err ? `<div class="auth-error">${escapeHtml(err)}</div>` : ""}
+          <button class="btn primary block" data-auth-submit>${authMode === "signup" ? "Create account" : "Log in"}</button>
+        </div>
+        <p class="hint auth-note">Your scores sync to your account, so you and other players share one tally across devices.</p>
+      </div>`;
+    const em = app.querySelector("[data-email]");
+    if (em && !authDraftEmail) em.focus();
+  }
+
+  async function submitAuth() {
+    const email = (app.querySelector("[data-email]").value || "").trim();
+    const password = app.querySelector("[data-password]").value || "";
+    authDraftEmail = email;
+    const btn = app.querySelector("[data-auth-submit]");
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "…";
+    }
+    try {
+      const r = authMode === "signup" ? await Auth.signup(email, password) : await Auth.login(email, password);
+      setSession(r.email);
+      setOnline(true);
+      authDraftEmail = "";
+      await loadAccountData();
+      go("#/");
+      render();
+    } catch (err) {
+      renderAuth(err.message || "Could not sign in. Please try again.");
+    }
+  }
+
+  // Pull the account's groups; if the account is empty but this device has
+  // local groups, migrate them up so existing data isn't lost.
+  async function loadAccountData() {
+    const resp = await api("/api/groups");
+    const serverGroups = (resp && resp.groups) || [];
+    if (serverGroups.length === 0 && state.groups.length > 0) {
+      await pushNow(); // uploads the local groups under this account
+      toast("Synced your existing groups to your account");
+    } else {
+      applyServerGroups(serverGroups);
+    }
+  }
+
   /* ---------------- Boot ---------------- */
 
-  render();
-
-  // Dismiss the branded launch splash once the UI is up.
-  const splash = document.getElementById("splash");
-  if (splash) {
-    const hide = () => {
-      splash.classList.add("hide");
-      setTimeout(() => splash.remove(), 500);
-    };
-    setTimeout(hide, 750);
+  function finishSplash() {
+    const splash = document.getElementById("splash");
+    if (!splash) return;
+    splash.classList.add("hide");
+    setTimeout(() => splash.remove(), 500);
   }
+
+  async function boot() {
+    try {
+      const me = await Auth.me();
+      setSession(me.email);
+      setOnline(true);
+      try {
+        await loadAccountData();
+      } catch (e) {
+        setOnline(false);
+      }
+      render();
+    } catch (err) {
+      if (err.status === 401) {
+        setSession(null);
+        renderAuth();
+      } else {
+        // Network/server error. Work offline if we have a cached session.
+        setOnline(false);
+        if (session) render();
+        else renderAuth("Can't reach the server right now. Check your connection and try again.");
+      }
+    }
+    setTimeout(finishSplash, 400);
+  }
+
+  window.addEventListener("online", () => {
+    setOnline(true);
+    if (session) pushNow().then(pull);
+  });
+  window.addEventListener("offline", () => setOnline(false));
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) pull();
+  });
+  setInterval(() => {
+    if (!document.hidden) pull();
+  }, 20000);
+
+  boot();
 })();
