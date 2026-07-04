@@ -12,6 +12,10 @@ It's **local-first**: your browser holds an offline cache, and an **account**
 (email login) syncs your groups to the cloud so players share one tally across
 devices.
 
+This repository is self-hostable code. There is no shared public Uno Dos Tres
+service behind it; if you deploy it, you operate your own app, database, and
+user accounts.
+
 ## Features
 
 - **Accounts & cloud sync** — log in with an email; your groups follow you to any
@@ -68,6 +72,22 @@ The frontend is plain static files; the sync API is Vercel Functions.
   app updates roll out promptly, serves the manifest with the right content
   type, and enables clean URLs.
 
+## Environment variables
+
+Copy `.env.example` to `.env` for local Vercel development:
+
+```sh
+cp .env.example .env
+```
+
+Set:
+
+- `DATABASE_URL` — your Neon/Postgres connection string.
+- `AUTH_SECRET` — a long random secret for signing session cookies. Generate one
+  with `openssl rand -base64 32`.
+
+Never commit real `.env` files or Vercel project settings.
+
 ## Cloud sync setup (Vercel)
 
 Sync uses **Vercel Functions** (under `api/`) backed by a **Neon Postgres**
@@ -83,6 +103,26 @@ database. Two one-time steps in the Vercel dashboard:
 Redeploy after adding them. Tables (`users`, `groups`) are created automatically
 on first request. No build step or external services beyond Vercel + Neon.
 
+## Before public deployment
+
+The app is intentionally small and friendly for private game-night use. If you
+host an instance for people you do not know, you are responsible for the public
+traffic and account surface.
+
+Recommended hardening before an internet-facing deployment:
+
+- Add rate limiting for `/api/auth/signup`, `/api/auth/login`, and `/api/groups`.
+- Add email verification, or switch sharing to invite links/tokens, before
+  trusting email addresses as identity.
+- Use a strong unique `AUTH_SECRET` and keep database credentials private.
+- Monitor Vercel and Neon usage so abusive traffic cannot quietly create cost or
+  quota problems.
+- Consider security headers such as Content Security Policy,
+  `X-Content-Type-Options`, `Referrer-Policy`, and `Permissions-Policy`.
+
+For trusted personal or family deployments, the current email/password flow is
+usually enough.
+
 ## On your phone
 
 1. Open the hosted URL in Safari (iOS) or Chrome (Android).
@@ -97,6 +137,10 @@ use. Passwords are hashed (bcrypt); sessions are a signed, HttpOnly cookie.
 Groups are visible only to their owner and the emails they're shared with.
 Conflict handling is last-write-wins per group, which is fine for casual play.
 
+Email-based sharing assumes the invited person controls the email address they
+use to sign up. For public deployments, add email verification or invite tokens
+before treating that as a strong identity check.
+
 ## Project layout
 
 | File | Purpose |
@@ -110,3 +154,11 @@ Conflict handling is last-write-wins per group, which is fine for casual play.
 | `manifest.webmanifest` | PWA metadata |
 | `sw.js` | Service worker for offline use (bypasses `/api`) |
 | `icon.svg` | App icon |
+
+## License
+
+MIT. See `LICENSE`.
+
+## Security
+
+See `SECURITY.md` for vulnerability reporting and deployment notes.
