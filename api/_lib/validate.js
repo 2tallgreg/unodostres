@@ -1,0 +1,98 @@
+const GAME_TYPES = new Set(["uno", "dos", "tres"]);
+const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+
+function text(value, fallback, max) {
+  const cleaned = String(value || "").trim().replace(/\s+/g, " ");
+  return (cleaned || fallback).slice(0, max);
+}
+
+function score(value) {
+  const n = Number.parseInt(value, 10);
+  return Number.isFinite(n) && n > 0 ? Math.min(n, 999999) : 0;
+}
+
+function normScores(rawScores, players) {
+  const out = {};
+  if (rawScores && typeof rawScores === "object") {
+    for (const [rawId, rawValue] of Object.entries(rawScores)) {
+      const id = text(rawId, "", 120);
+      if (/^[a-z0-9_.:-]+$/i.test(id)) out[id] = score(rawValue);
+    }
+  }
+  for (const p of players) {
+    if (out[p.id] == null) out[p.id] = 0;
+  }
+  return out;
+}
+
+function gameType(value) {
+  return GAME_TYPES.has(value) ? value : "uno";
+}
+
+function date(value) {
+  const s = String(value || "");
+  return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : new Date().toISOString().slice(0, 10);
+}
+
+export function normMembers(arr) {
+  if (!Array.isArray(arr)) return [];
+  return [
+    ...new Set(
+      arr
+        .map((s) => String(s || "").trim().toLowerCase())
+        .filter((s) => EMAIL_RE.test(s))
+    ),
+  ].slice(0, 50);
+}
+
+export function normDeletedIds(arr) {
+  if (!Array.isArray(arr)) return [];
+  return [...new Set(arr.map((id) => text(id, "", 120)).filter(Boolean))].slice(0, 100);
+}
+
+export function normGroup(input) {
+  if (!input || typeof input !== "object") return null;
+  const players = Array.isArray(input.players)
+    ? input.players
+        .map((p) => ({
+          id: text(p && p.id, "", 120),
+          name: text(p && p.name, "Player", 80),
+        }))
+        .filter((p, index, arr) => p.id && arr.findIndex((x) => x.id === p.id) === index)
+        .slice(0, 20)
+    : [];
+  if (players.length < 2) return null;
+
+  const type = gameType(input.gameType);
+  const games = Array.isArray(input.games)
+    ? input.games
+        .map((game) => {
+          if (!game || typeof game !== "object") return null;
+          const rawScores = game.scores && typeof game.scores === "object" ? game.scores : {};
+          return {
+            id: text(game.id, "", 120),
+            date: date(game.date),
+            gameType: gameType(game.gameType || type),
+            scores: normScores(rawScores, players),
+          };
+        })
+        .filter(Boolean)
+        .filter((game, index, arr) => game.id && arr.findIndex((x) => x.id === game.id) === index)
+        .slice(0, 2000)
+    : [];
+
+  return {
+    id: text(input.id, "", 120),
+    name: text(input.name, players.map((p) => p.name).join(" & ") || "Game group", 100),
+    gameType: type,
+    target: score(input.target) || null,
+    players,
+    games: games.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0)),
+    members: normMembers(input.members),
+  };
+}
+
+export function normGroups(arr) {
+  if (!Array.isArray(arr)) return [];
+  return arr.map(normGroup).filter((g) => g && g.id).slice(0, 100);
+}

@@ -3,6 +3,7 @@
 import { db, ensureSchema } from "./_lib/store.js";
 import { getUser } from "./_lib/auth.js";
 import { readJson, send, errorMessage } from "./_lib/http.js";
+import { normDeletedIds, normGroups, normMembers } from "./_lib/validate.js";
 
 // Groups owned by the user OR shared with their email (members is a JSON array).
 async function listFor(sql, user) {
@@ -21,11 +22,6 @@ async function listFor(sql, user) {
   }));
 }
 
-function normMembers(arr) {
-  if (!Array.isArray(arr)) return [];
-  return [...new Set(arr.map((s) => String(s).trim().toLowerCase()).filter(Boolean))];
-}
-
 export default async function handler(req, res) {
   try {
     const user = await getUser(req);
@@ -38,15 +34,16 @@ export default async function handler(req, res) {
     }
 
     if (req.method === "POST") {
-      const { groups = [], deletedIds = [] } = await readJson(req);
+      const body = await readJson(req, { maxBytes: 300000 });
+      const groups = normGroups(body.groups);
+      const deletedIds = normDeletedIds(body.deletedIds);
 
       // Only an owner may delete a group outright.
-      if (Array.isArray(deletedIds) && deletedIds.length) {
+      if (deletedIds.length) {
         await sql`DELETE FROM groups WHERE id = ANY(${deletedIds}::text[]) AND owner_email = ${user}`;
       }
 
-      for (const g of Array.isArray(groups) ? groups : []) {
-        if (!g || !g.id) continue;
+      for (const g of groups) {
         const existing = await sql`SELECT owner_email, data FROM groups WHERE id = ${g.id}`;
 
         if (!existing.length) {
@@ -79,6 +76,6 @@ export default async function handler(req, res) {
 
     return send(res, 405, { error: "Method not allowed" });
   } catch (err) {
-    return send(res, 500, { error: errorMessage(err) });
+    return send(res, err.status || 500, { error: errorMessage(err) });
   }
 }

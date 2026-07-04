@@ -1,0 +1,60 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { normGroup, normGroups } from "../api/_lib/validate.js";
+
+test("normalizes legacy Uno groups without changing existing scores", () => {
+  const group = normGroup({
+    id: "greg-jill",
+    name: "Greg & Jill",
+    target: 500,
+    players: [
+      { id: "greg", name: "Greg" },
+      { id: "jill", name: "Jill" },
+    ],
+    games: [
+      {
+        id: "game-1",
+        date: "2026-07-04",
+        scores: { greg: 0, jill: 42 },
+      },
+    ],
+  });
+
+  assert.equal(group.gameType, "uno");
+  assert.equal(group.games[0].gameType, "uno");
+  assert.deepEqual(group.games[0].scores, { greg: 0, jill: 42 });
+});
+
+test("keeps only valid public sync data", () => {
+  const groups = normGroups([
+    {
+      id: "dos-night",
+      name: " Dos Night ",
+      gameType: "dos",
+      target: "not a score",
+      members: ["FRIEND@example.com", "bad-email", "friend@example.com"],
+      players: [
+        { id: "a", name: "A" },
+        { id: "b", name: "B" },
+      ],
+      games: [
+        {
+          id: "round",
+          date: "bad date",
+          gameType: "tres",
+          scores: { a: "12", b: "-9", extra: 999 },
+        },
+      ],
+    },
+    { id: "bad", players: [{ id: "solo", name: "Solo" }], games: [] },
+  ]);
+
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0].name, "Dos Night");
+  assert.equal(groups[0].gameType, "dos");
+  assert.equal(groups[0].target, null);
+  assert.deepEqual(groups[0].members, ["friend@example.com"]);
+  assert.equal(groups[0].games[0].gameType, "tres");
+  assert.deepEqual(groups[0].games[0].scores, { a: 12, b: 0, extra: 999 });
+});
