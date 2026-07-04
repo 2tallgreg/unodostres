@@ -1,16 +1,40 @@
 // Tiny request/response helpers shared by the API handlers.
 
-export async function readJson(req) {
+export class HttpError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+export async function readJson(req, { maxBytes = 250000 } = {}) {
   if (req.body !== undefined && req.body !== null && req.body !== "") {
-    return typeof req.body === "string" ? JSON.parse(req.body) : req.body;
+    const raw = typeof req.body === "string" ? req.body : JSON.stringify(req.body);
+    if (raw.length > maxBytes) throw new HttpError(413, "Request is too large.");
+    try {
+      return typeof req.body === "string" ? JSON.parse(req.body) : req.body;
+    } catch {
+      throw new HttpError(400, "Invalid JSON.");
+    }
   }
   const raw = await new Promise((resolve, reject) => {
     let data = "";
-    req.on("data", (c) => (data += c));
+    req.on("data", (c) => {
+      data += c;
+      if (data.length > maxBytes) {
+        reject(new HttpError(413, "Request is too large."));
+        req.destroy();
+      }
+    });
     req.on("end", () => resolve(data));
     req.on("error", reject);
   });
-  return raw ? JSON.parse(raw) : {};
+  if (!raw) return {};
+  try {
+    return JSON.parse(raw);
+  } catch {
+    throw new HttpError(400, "Invalid JSON.");
+  }
 }
 
 export function send(res, status, body) {
@@ -22,6 +46,7 @@ export function send(res, status, body) {
 
 // Turn an internal error into a safe, user-facing message.
 export function errorMessage(err) {
+  if (err && err.status) return err.message || "Request failed.";
   if (err && err.code === "NO_DB") return err.message;
   if (err && /AUTH_SECRET/.test(String(err.message))) {
     return "Server auth secret is not configured. Add an AUTH_SECRET environment variable in Vercel.";

@@ -9,7 +9,7 @@ export default async function handler(req, res) {
   if (req.method !== "POST") return send(res, 405, { error: "Method not allowed" });
   try {
     await ensureSchema();
-    const { email, password } = await readJson(req);
+    const { email, password } = await readJson(req, { maxBytes: 10000 });
     const e = String(email || "").trim().toLowerCase();
     if (!EMAIL_RE.test(e)) return send(res, 400, { error: "Enter a valid email address." });
     if (!password || String(password).length < 8)
@@ -26,6 +26,6 @@ export default async function handler(req, res) {
     res.setHeader("Set-Cookie", sessionCookie(await makeToken(e)));
     return send(res, 200, { email: e });
   } catch (err) {
-    return send(res, 500, { error: errorMessage(err) });
+    return send(res, err.status || 500, { error: errorMessage(err) });
   }
 }

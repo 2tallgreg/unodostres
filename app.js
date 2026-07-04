@@ -6,9 +6,43 @@
   "use strict";
 
   const STORE_KEY = "unotracker.v1";
+  const STATE_VERSION = 2;
   const EMAIL_KEY = "unodostres.email";
   const DEL_KEY = "unodostres.deleted";
   const UNO_COLORS = ["#e1543f", "#e8b13a", "#6aa55a", "#3f93a6"];
+  const GAME_TYPES = {
+    uno: {
+      id: "uno",
+      label: "Uno",
+      noun: "game",
+      emptyIcon: "🎲",
+      summary: "Lowest score wins",
+      scoreLabel: "Points this game",
+      hint:
+        "The round winner goes out with 0; everyone else adds up the cards left in their hand. Lowest total wins.",
+    },
+    dos: {
+      id: "dos",
+      label: "Dos",
+      noun: "game",
+      emptyIcon: "✌️",
+      summary: "Lowest score wins",
+      scoreLabel: "Points this Dos game",
+      hint:
+        "Enter 0 for the player who went out; everyone else enters their remaining-card penalty points. Lowest total wins.",
+    },
+    tres: {
+      id: "tres",
+      label: "Tres",
+      noun: "game",
+      emptyIcon: "③",
+      summary: "Lowest score wins",
+      scoreLabel: "Points this Tres game",
+      hint:
+        "Enter 0 for the player who went out; everyone else enters their remaining-card penalty points. Lowest total wins.",
+    },
+  };
+  const GAME_TYPE_IDS = Object.keys(GAME_TYPES);
 
   /* ---------------- State ---------------- */
 
@@ -16,16 +50,98 @@
     return Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
   }
 
+  function gameType(id) {
+    return GAME_TYPES[GAME_TYPES[id] ? id : "uno"];
+  }
+
+  function normalizeGameType(id) {
+    return GAME_TYPES[id] ? id : "uno";
+  }
+
+  function cleanText(value, fallback, max = 80) {
+    const text = String(value || "").trim().replace(/\s+/g, " ");
+    return (text || fallback).slice(0, max);
+  }
+
+  function normalizeScore(value) {
+    const n = Number.parseInt(value, 10);
+    return Number.isFinite(n) && n > 0 ? Math.min(n, 999999) : 0;
+  }
+
+  function normalizeScores(rawScores, players) {
+    const scores = {};
+    if (rawScores && typeof rawScores === "object") {
+      for (const [rawId, rawValue] of Object.entries(rawScores)) {
+        const id = cleanText(rawId, "", 120);
+        if (/^[a-z0-9_.:-]+$/i.test(id)) scores[id] = normalizeScore(rawValue);
+      }
+    }
+    for (const p of players) {
+      if (scores[p.id] == null) scores[p.id] = 0;
+    }
+    return scores;
+  }
+
+  function normalizeGroup(group) {
+    const id = cleanText(group && group.id, uid(), 120);
+    const players = Array.isArray(group && group.players)
+      ? group.players
+          .map((p) => ({
+            id: cleanText(p && p.id, uid(), 120),
+            name: cleanText(p && p.name, "Player", 80),
+          }))
+          .filter((p, index, arr) => p.name && arr.findIndex((x) => x.id === p.id) === index)
+          .slice(0, 20)
+      : [];
+    const type = normalizeGameType(group && group.gameType);
+    const games = Array.isArray(group && group.games)
+      ? group.games
+          .map((game) => {
+            const rawScores = game && game.scores && typeof game.scores === "object" ? game.scores : {};
+            return {
+              id: cleanText(game && game.id, uid(), 120),
+              date: /^\d{4}-\d{2}-\d{2}$/.test(String(game && game.date || ""))
+                ? String(game.date)
+                : todayISO(),
+              gameType: normalizeGameType((game && game.gameType) || type),
+              scores: normalizeScores(rawScores, players),
+            };
+          })
+          .filter((game, index, arr) => arr.findIndex((x) => x.id === game.id) === index)
+          .slice(0, 2000)
+      : [];
+    const target = normalizeScore(group && group.target) || null;
+    const members = Array.isArray(group && group.members)
+      ? [...new Set(group.members.map((m) => String(m || "").trim().toLowerCase()).filter(Boolean))].slice(0, 50)
+      : [];
+    return {
+      ...group,
+      id,
+      name: cleanText(group && group.name, players.map((p) => p.name).join(" & ") || "Game group", 100),
+      gameType: type,
+      target,
+      players,
+      games: games.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0)),
+      members,
+    };
+  }
+
+  function normalizeState(input) {
+    const groups = Array.isArray(input && input.groups)
+      ? input.groups.map(normalizeGroup).filter((g) => g.players.length >= 2).slice(0, 100)
+      : [];
+    return { ...(input || {}), version: STATE_VERSION, groups };
+  }
+
   function loadState() {
     try {
       const raw = localStorage.getItem(STORE_KEY);
-      if (!raw) return { version: 1, groups: [] };
+      if (!raw) return { version: STATE_VERSION, groups: [] };
       const parsed = JSON.parse(raw);
-      if (!parsed.groups) parsed.groups = [];
-      return parsed;
+      return normalizeState(parsed);
     } catch (e) {
       console.error("Failed to load state", e);
-      return { version: 1, groups: [] };
+      return { version: STATE_VERSION, groups: [] };
     }
   }
 
@@ -95,7 +211,7 @@
   }
 
   function applyServerGroups(groups) {
-    state.groups = Array.isArray(groups) ? groups : [];
+    state = normalizeState({ ...state, groups: Array.isArray(groups) ? groups : [] });
     cacheLocal();
   }
 
@@ -312,11 +428,10 @@
         `<div class="section-label">Your groups</div>` +
         groups
           .map((g) => {
+            const gt = gameType(g.gameType);
             const st = standings(g);
             const leader = st[0];
             const games = g.games.length;
-            const sub =
-              g.players.map((p) => escapeHtml(p.name)).join(", ");
             const leadTxt = g.games.length
               ? `${escapeHtml(leader.name)} leads · ${fmtNum(leader.total)}`
               : "No games yet";
@@ -330,7 +445,9 @@
                   <div class="name">${escapeHtml(g.name)}${
               shared ? ' <span class="shared-tag">shared</span>' : ""
             }</div>
-                  <div class="sub">${games} game${games === 1 ? "" : "s"} · ${leadTxt}</div>
+                  <div class="sub"><span class="game-type-pill">${escapeHtml(gt.label)}</span> ${games} ${
+              gt.noun
+            }${games === 1 ? "" : "s"} · ${leadTxt}</div>
                 </div>
                 <div class="chev">›</div>
               </div>`;
@@ -352,6 +469,7 @@
   }
 
   function renderGroup(g) {
+    const gt = gameType(g.gameType);
     const st = standings(g);
     const totalGames = g.games.length;
 
@@ -383,7 +501,7 @@
           ? `🏁 ${escapeHtml(closest.name)} hit ${fmtNum(g.target)} — ${escapeHtml(
               winner.name
             )} wins with the lowest score!`
-          : `Game ends at ${fmtNum(g.target)} · ${escapeHtml(closest.name)} is ${fmtNum(
+          : `${escapeHtml(gt.label)} ends at ${fmtNum(g.target)} · ${escapeHtml(closest.name)} is ${fmtNum(
               g.target - closest.total
             )} away`
       }</div>`;
@@ -393,10 +511,13 @@
     const games = [...g.games].reverse();
     let history;
     if (games.length === 0) {
-      history = `<div class="empty"><div class="big">🎲</div><div>No games recorded.</div><div class="hint">Tap “Add game” to log a round.</div></div>`;
+      history = `<div class="empty"><div class="big">${gt.emptyIcon}</div><div>No ${escapeHtml(
+        gt.label
+      )} games recorded.</div><div class="hint">Tap “Add game” to log a round.</div></div>`;
     } else {
       history = games
         .map((game) => {
+          const gameGt = gameType(game.gameType || g.gameType);
           let min = Infinity;
           for (const p of g.players)
             min = Math.min(min, Number(game.scores[p.id] || 0));
@@ -411,7 +532,7 @@
             .join('<span class="sep">·</span>');
           return `
             <div class="game-row" data-edit-game="${game.id}">
-              <div class="game-date">${fmtDate(game.date)}</div>
+              <div class="game-date">${fmtDate(game.date)}<span>${escapeHtml(gameGt.label)}</span></div>
               <div class="game-scores">${parts}</div>
               <div class="game-chev">›</div>
             </div>`;
@@ -422,7 +543,10 @@
     app.innerHTML = `
       <div class="topbar">
         <button class="icon-btn" data-go="#/" aria-label="Back">‹</button>
-        <h1 class="title">${escapeHtml(g.name)}</h1>
+        <div class="title-wrap">
+          <h1 class="title">${escapeHtml(g.name)}</h1>
+          <div class="title-sub">${escapeHtml(gt.label)} · ${escapeHtml(gt.summary)}</div>
+        </div>
         <button class="icon-btn" data-action="menu-group" data-id="${g.id}" aria-label="Group menu">⋯</button>
       </div>
 
@@ -473,6 +597,7 @@
 
   function newGroupSheet() {
     let players = [];
+    let selectedType = "uno";
     const render = (sheet) => {
       const chips = players
         .map(
@@ -485,11 +610,29 @@
       sheet.querySelector("[data-players]").innerHTML =
         chips || `<span class="hint">Add at least 2 players.</span>`;
       sheet.querySelector("[data-create]").disabled = players.length < 2;
+      sheet.querySelectorAll("[data-game-type]").forEach((btn) => {
+        const on = btn.dataset.gameType === selectedType;
+        btn.classList.toggle("on", on);
+        btn.setAttribute("aria-pressed", on ? "true" : "false");
+      });
+      const hint = sheet.querySelector("[data-game-hint]");
+      if (hint) hint.textContent = gameType(selectedType).hint;
     };
 
     openSheet(
       `
       <h2>New group</h2>
+      <div class="field">
+        <label>Game</label>
+        <div class="mode-picker" role="group" aria-label="Game type">
+          ${GAME_TYPE_IDS.map(
+            (id) => `<button type="button" class="mode-btn" data-game-type="${id}">${escapeHtml(
+              GAME_TYPES[id].label
+            )}</button>`
+          ).join("")}
+        </div>
+        <div class="hint" data-game-hint></div>
+      </div>
       <div class="field">
         <label>Group name</label>
         <input type="text" data-name placeholder="e.g. Greg & Jill" />
@@ -514,6 +657,12 @@
     `,
       (sheet) => {
         const playerInput = sheet.querySelector("[data-player]");
+        sheet.querySelectorAll("[data-game-type]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            selectedType = normalizeGameType(btn.dataset.gameType);
+            render(sheet);
+          });
+        });
         const addPlayer = () => {
           const v = playerInput.value.trim();
           if (!v) return;
@@ -537,6 +686,7 @@
           const group = {
             id: uid(),
             name,
+            gameType: selectedType,
             target: target || null,
             players: players.map((n) => ({ id: uid(), name: n })),
             games: [],
@@ -559,10 +709,7 @@
 
   function gameSheet(group, existing) {
     const isEdit = !!existing;
-    const scores = {};
-    group.players.forEach((p) => {
-      scores[p.id] = existing ? existing.scores[p.id] ?? "" : "";
-    });
+    const currentType = gameType((existing && existing.gameType) || group.gameType);
     const date = existing ? existing.date : todayISO();
 
     const rows = group.players
@@ -585,9 +732,9 @@
         <input type="date" data-date value="${date}" />
       </div>
       <div class="field">
-        <label>Points this game</label>
+        <label>${escapeHtml(currentType.scoreLabel)}</label>
         <div class="card pad-0" style="margin:0">${rows}</div>
-        <div class="hint">The round winner goes out with <strong>0</strong>; everyone else adds up the cards left in their hand. Lowest total wins.</div>
+        <div class="hint">${escapeHtml(currentType.hint)}</div>
       </div>
       <div class="actions">
         ${
@@ -609,8 +756,9 @@
           if (isEdit) {
             existing.scores = newScores;
             existing.date = newDate;
+            existing.gameType = normalizeGameType(existing.gameType || group.gameType);
           } else {
-            group.games.push({ id: uid(), date: newDate, scores: newScores });
+            group.games.push({ id: uid(), date: newDate, gameType: normalizeGameType(group.gameType), scores: newScores });
           }
           group.games.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
           save(state);
@@ -641,10 +789,14 @@
   function groupMenuSheet(group) {
     const owner = isOwner(group);
     const shareCount = (group.members || []).length;
+    const gt = gameType(group.gameType);
     openSheet(
       `
       <h2>${escapeHtml(group.name)}</h2>
       <div class="menu-item" data-mi="edit"><span class="mi-icon">✏️</span> Edit name &amp; players</div>
+      <div class="menu-item" data-mi="game-type"><span class="mi-icon">🃏</span> Game type · ${escapeHtml(
+        gt.label
+      )}</div>
       <div class="menu-item" data-mi="target"><span class="mi-icon">🎯</span> Game-over score ${
         group.target ? "· " + fmtNum(group.target) : "· off"
       }</div>
@@ -665,6 +817,7 @@
           el.addEventListener("click", () => {
             const mi = el.dataset.mi;
             if (mi === "edit") editGroupSheet(group);
+            else if (mi === "game-type") gameTypeSheet(group);
             else if (mi === "target") targetSheet(group);
             else if (mi === "share") shareSheet(group);
             else if (mi === "export") { exportData(); closeSheet(); }
@@ -691,6 +844,56 @@
             }
           });
         });
+      }
+    );
+  }
+
+  function gameTypeSheet(group) {
+    let selectedType = normalizeGameType(group.gameType);
+    const render = (sheet) => {
+      sheet.querySelectorAll("[data-game-type]").forEach((btn) => {
+        const on = btn.dataset.gameType === selectedType;
+        btn.classList.toggle("on", on);
+        btn.setAttribute("aria-pressed", on ? "true" : "false");
+      });
+      sheet.querySelector("[data-game-hint]").textContent = gameType(selectedType).hint;
+    };
+
+    openSheet(
+      `
+      <h2>Game type</h2>
+      <div class="field">
+        <label>Default for new games</label>
+        <div class="mode-picker" role="group" aria-label="Game type">
+          ${GAME_TYPE_IDS.map(
+            (id) => `<button type="button" class="mode-btn" data-game-type="${id}">${escapeHtml(
+              GAME_TYPES[id].label
+            )}</button>`
+          ).join("")}
+        </div>
+        <div class="hint" data-game-hint></div>
+        <div class="hint">Existing scores stay unchanged. Older games without a type are treated as Uno.</div>
+      </div>
+      <div class="actions">
+        <button class="btn ghost" data-close-sheet>Cancel</button>
+        <button class="btn primary" data-save>Save</button>
+      </div>
+    `,
+      (sheet) => {
+        sheet.querySelectorAll("[data-game-type]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            selectedType = normalizeGameType(btn.dataset.gameType);
+            render(sheet);
+          });
+        });
+        sheet.querySelector("[data-save]").addEventListener("click", () => {
+          group.gameType = selectedType;
+          save(state);
+          closeSheet();
+          render();
+          toast("Game type updated");
+        });
+        render(sheet);
       }
     );
   }
@@ -920,7 +1123,7 @@
             async () => {
               try { await Auth.logout(); } catch (e) {}
               setSession(null);
-              state = { version: 1, groups: [] };
+              state = { version: STATE_VERSION, groups: [] };
               deletedIds = [];
               cacheLocal();
               persistDeleted();
@@ -942,7 +1145,7 @@
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `uno-tracker-backup-${todayISO()}.json`;
+    a.download = `unodostres-backup-${todayISO()}.json`;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -962,7 +1165,7 @@
         try {
           const data = JSON.parse(reader.result);
           if (!data || !Array.isArray(data.groups)) throw new Error("bad file");
-          confirmReplace(data);
+          confirmReplace(normalizeState(data));
         } catch (e) {
           toast("Could not read that file");
         }
@@ -986,7 +1189,7 @@
     `,
       (sheet) => {
         sheet.querySelector("[data-confirm]").addEventListener("click", () => {
-          state = data;
+          state = normalizeState(data);
           save(state);
           closeSheet();
           go("#/");
@@ -1090,7 +1293,7 @@
           ${err ? `<div class="auth-error">${escapeHtml(err)}</div>` : ""}
           <button class="btn primary block" data-auth-submit>${authMode === "signup" ? "Create account" : "Log in"}</button>
         </div>
-        <p class="hint auth-note">Your scores sync to your account, so you and other players share one tally across devices.</p>
+        <p class="hint auth-note">Your Uno, Dos, and Tres scores sync to your account, so other players can share the same tally.</p>
       </div>`;
     const em = app.querySelector("[data-email]");
     if (em && !authDraftEmail) em.focus();

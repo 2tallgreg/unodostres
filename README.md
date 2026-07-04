@@ -1,7 +1,8 @@
 # 🃏 Uno Dos Tres
 
-**Perpetual game-night glory.** An Uno score tracker for people and groups — a
-much nicer replacement for keeping a running tally in the Notes app.
+**Perpetual game-night glory.** An Uno, Dos, and Tres score tracker for people
+and groups — a much nicer replacement for keeping a running tally in the Notes
+app.
 
 Retro game-night styling, a three-fanned-cards logo (uno · dos · tres), and a
 warm dark theme.
@@ -18,7 +19,10 @@ devices.
 - **Sharing** — share a group with someone by their email; once they log in with
   it, they see and edit the same tally. The owner controls who's invited.
 - **Groups** — a named set of players (e.g. *Greg & Jill*). Each group keeps its
-  own perpetual tally, so different crews never mix scores.
+  own perpetual tally, so different crews or game types never mix scores.
+- **Uno, Dos, and Tres modes** — choose the default game type for a group. Older
+  groups and rounds without a type are treated as Uno, so existing tallies keep
+  their meaning.
 - **Perpetual leaderboard** — cumulative totals per person, with games-won
   counts and a 👑 for whoever's ahead. **Lowest score wins** (Uno scoring).
 - **Add a game in seconds** — the round winner goes out with **0**; everyone
@@ -99,9 +103,9 @@ Conflict handling is last-write-wins per group, which is fine for casual play.
 | --- | --- |
 | `index.html` | App shell |
 | `styles.css` | Dark, mobile-first styling |
-| `app.js` | Client logic (state, routing, rendering, sheets, auth + sync) |
+| `app.js` | Client logic (state, routing, rendering, game modes, sheets, auth + sync) |
 | `api/` | Vercel Functions: `auth/*` (signup/login/logout/me) and `groups.js` (pull/sync) |
-| `api/_lib/` | Shared server helpers (DB, auth/JWT, HTTP) |
+| `api/_lib/` | Shared server helpers (DB, auth/JWT, HTTP, validation) |
 | `package.json` | Server dependencies (Neon driver, bcryptjs, jose) |
 | `manifest.webmanifest` | PWA metadata |
 | `sw.js` | Service worker for offline use (bypasses `/api`) |
