@@ -1,7 +1,7 @@
 {
   "name": "Uno Dos Tres",
   "short_name": "Uno Dos Tres",
-  "description": "Perpetual game-night glory — an Uno score tracker for people and groups.",
+  "description": "Perpetual game-night glory — an Uno, Dos, and Tres score tracker for people and groups.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
