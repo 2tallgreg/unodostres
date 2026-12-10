@@ -515,6 +515,24 @@ input[type="number"] { font-variant-numeric: tabular-nums; }
   margin: 14px auto 0;
 }
 
+.auth-support {
+  margin-top: 18px;
+  text-align: center;
+  font-size: 13px;
+}
+
+.auth-support a {
+  color: var(--muted);
+  text-underline-offset: 3px;
+}
+
+.auth-support a:hover { color: var(--accent); }
+.auth-support a:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
+  border-radius: 2px;
+}
+
 /* Segmented Log in / Sign up toggle */
 .seg {
   display: flex;
