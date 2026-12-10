@@ -1294,6 +1294,9 @@
           <button class="btn primary block" data-auth-submit>${authMode === "signup" ? "Create account" : "Log in"}</button>
         </div>
         <p class="hint auth-note">Your Uno, Dos, and Tres scores sync to your account, so other players can share the same tally.</p>
+        <footer class="auth-support">
+          <a href="https://ko-fi.com/2tallgreg" rel="noreferrer">Support game night on Ko-fi</a>
+        </footer>
       </div>`;
     const em = app.querySelector("[data-email]");
     if (em && !authDraftEmail) em.focus();
