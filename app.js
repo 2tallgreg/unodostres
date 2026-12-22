@@ -531,7 +531,7 @@
             })
             .join('<span class="sep">·</span>');
           return `
-            <div class="game-row" data-edit-game="${game.id}">
+            <div class="game-row" data-edit-game="${escapeHtml(game.id)}">
               <div class="game-date">${fmtDate(game.date)}<span>${escapeHtml(gameGt.label)}</span></div>
               <div class="game-scores">${parts}</div>
               <div class="game-chev">›</div>
@@ -547,7 +547,7 @@
           <h1 class="title">${escapeHtml(g.name)}</h1>
           <div class="title-sub">${escapeHtml(gt.label)} · ${escapeHtml(gt.summary)}</div>
         </div>
-        <button class="icon-btn" data-action="menu-group" data-id="${g.id}" aria-label="Group menu">⋯</button>
+        <button class="icon-btn" data-action="menu-group" data-id="${escapeHtml(g.id)}" aria-label="Group menu">⋯</button>
       </div>
 
       <div class="card pad-0">
@@ -562,7 +562,7 @@
       </div>
       <div class="card pad-0">${history}</div>
 
-      <button class="fab" data-action="add-game" data-id="${g.id}">＋ Add game</button>
+      <button class="fab" data-action="add-game" data-id="${escapeHtml(g.id)}">＋ Add game</button>
     `;
   }
 
@@ -717,7 +717,7 @@
         (p) => `
         <div class="score-input-row">
           <div class="pname">${escapeHtml(p.name)}</div>
-          <input type="number" inputmode="numeric" data-score="${p.id}"
+          <input type="number" inputmode="numeric" data-score="${escapeHtml(p.id)}"
                  value="${existing && existing.scores[p.id] != null ? existing.scores[p.id] : ""}"
                  placeholder="0" />
         </div>`

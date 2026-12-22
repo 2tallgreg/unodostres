@@ -8,6 +8,10 @@ export class HttpError extends Error {
 }
 
 export async function readJson(req, { maxBytes = 250000 } = {}) {
+  // Only the app's own JSON requests are read. A cross-site form can't send this content type,
+  // so it can't log a browser in to someone else's account or push data on a user's behalf.
+  const type = String((req.headers && req.headers["content-type"]) || "").toLowerCase();
+  if (!type.startsWith("application/json")) throw new HttpError(415, "Send JSON.");
   if (req.body !== undefined && req.body !== null && req.body !== "") {
     const raw = typeof req.body === "string" ? req.body : JSON.stringify(req.body);
     if (raw.length > maxBytes) throw new HttpError(413, "Request is too large.");

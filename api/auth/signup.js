@@ -16,12 +16,12 @@ export default async function handler(req, res) {
       return send(res, 400, { error: "Password must be at least 8 characters." });
 
     const sql = db();
-    const existing = await sql`SELECT email FROM users WHERE email = ${e}`;
-    if (existing.length)
-      return send(res, 409, { error: "An account with that email already exists — try logging in." });
-
     const hash = await bcrypt.hash(String(password), 10);
-    await sql`INSERT INTO users (email, password_hash) VALUES (${e}, ${hash})`;
+    // One statement, so two signups for the same email at once get a clear 409, not a 500.
+    const created = await sql`INSERT INTO users (email, password_hash) VALUES (${e}, ${hash})
+                              ON CONFLICT (email) DO NOTHING RETURNING email`;
+    if (!created.length)
+      return send(res, 409, { error: "An account with that email already exists — try logging in." });
 
     res.setHeader("Set-Cookie", sessionCookie(await makeToken(e)));
     return send(res, 200, { email: e });

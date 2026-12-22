@@ -5,6 +5,8 @@ import { getUser } from "./_lib/auth.js";
 import { readJson, send, errorMessage } from "./_lib/http.js";
 import { normDeletedIds, normGroups, normMembers } from "./_lib/validate.js";
 
+const MAX_OWNED = 200;
+
 // Groups owned by the user OR shared with their email (members is a JSON array).
 async function listFor(sql, user) {
   const rows = await sql`
@@ -43,16 +45,23 @@ export default async function handler(req, res) {
         await sql`DELETE FROM groups WHERE id = ANY(${deletedIds}::text[]) AND owner_email = ${user}`;
       }
 
+      // A ceiling on groups per owner, so repeated pushes with fresh ids can't grow an account forever.
+      const [{ count: owned }] = await sql`SELECT count(*)::int AS count FROM groups WHERE owner_email = ${user}`;
+      let room = Math.max(0, MAX_OWNED - owned);
+
       for (const g of groups) {
         const existing = await sql`SELECT owner_email, data FROM groups WHERE id = ${g.id}`;
 
         if (!existing.length) {
           // New group — the creator becomes the owner.
+          if (room <= 0) continue;
+          room -= 1;
           const data = { ...g, members: normMembers(g.members) };
           delete data.ownerEmail;
           delete data.isOwner;
           await sql`INSERT INTO groups (id, owner_email, data, updated_at)
-                    VALUES (${g.id}, ${user}, ${JSON.stringify(data)}::jsonb, now())`;
+                    VALUES (${g.id}, ${user}, ${JSON.stringify(data)}::jsonb, now())
+                    ON CONFLICT (id) DO NOTHING`;
           continue;
         }
 

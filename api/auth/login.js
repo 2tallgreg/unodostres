@@ -15,7 +15,13 @@ export default async function handler(req, res) {
 
     const sql = db();
     const rows = await sql`SELECT email, password_hash FROM users WHERE email = ${e}`;
-    const ok = rows.length && (await bcrypt.compare(String(password || ""), rows[0].password_hash));
+    // An unknown email costs the same bcrypt work as a wrong password, so timing doesn't reveal
+    // which emails have accounts.
+    if (!rows.length) {
+      await bcrypt.hash(String(password), 10);
+      return send(res, 401, { error: "Wrong email or password." });
+    }
+    const ok = await bcrypt.compare(String(password), rows[0].password_hash);
     if (!ok) return send(res, 401, { error: "Wrong email or password." });
 
     res.setHeader("Set-Cookie", sessionCookie(await makeToken(e)));
