@@ -121,7 +121,9 @@
             };
           })
           .filter((game, index, arr) => arr.findIndex((x) => x.id === game.id) === index)
-          .slice(0, 2000)
+          // Oldest first, then keep the newest 2,000, so a long history drops its oldest game.
+          .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0))
+          .slice(-2000)
       : [];
     const target = normalizeScore(group && group.target) || null;
     const members = Array.isArray(group && group.members)
@@ -177,6 +179,7 @@
   let pushTimer = null;
   let syncing = false;
   let pushAgain = false;
+  let tooLargeShown = false;
   let editSeq = 0;
   let pending = localStorage.getItem(PENDING_KEY) === "1";
 
@@ -199,12 +202,22 @@
   /* ---------------- Cloud sync ---------------- */
 
   async function api(path, opts = {}) {
-    const res = await fetch(path, {
-      method: opts.method || "GET",
-      headers: opts.body ? { "Content-Type": "application/json" } : undefined,
-      body: opts.body ? JSON.stringify(opts.body) : undefined,
-      credentials: "same-origin",
-    });
+    // On weak signal a request can hang for half a minute. Give up after 8 seconds and work from
+    // this device's copy instead, the same as being offline.
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    const timer = controller && setTimeout(() => controller.abort(), 8000);
+    let res;
+    try {
+      res = await fetch(path, {
+        method: opts.method || "GET",
+        headers: opts.body ? { "Content-Type": "application/json" } : undefined,
+        body: opts.body ? JSON.stringify(opts.body) : undefined,
+        credentials: "same-origin",
+        signal: controller ? controller.signal : undefined,
+      });
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
     let data = null;
     try {
       data = await res.json();
@@ -292,6 +305,10 @@
     });
   }
 
+  function changedGroups() {
+    return state.groups.filter((g) => !bases[g.id] || JSON.stringify(g) !== JSON.stringify(bases[g.id]));
+  }
+
   // Some pushed groups were saved by someone else first. Fold this device's edits into their newer
   // copies, take the server copy of everything else, and push again from the new versions.
   function resolveConflicts(serverGroups, conflicts) {
@@ -342,7 +359,9 @@
     try {
       const resp = await api("/api/groups", {
         method: "POST",
-        body: { groups: state.groups, deletedIds: sentDeleted, merge: true },
+        // Only groups this device changed (or has never synced) go up, so a long history isn't
+        // resent on every save.
+        body: { groups: changedGroups(), deletedIds: sentDeleted, merge: true },
       });
       deletedIds = deletedIds.filter((id) => !sentDeleted.includes(id));
       persistDeleted();
@@ -364,7 +383,12 @@
       }
     } catch (err) {
       if (err.status === 401) handleSignedOut();
-      else {
+      else if (err.status === 413) {
+        // Not a connection problem: retrying sends the same too-large save. Say so once; the
+        // edits stay on this device.
+        if (!tooLargeShown) toast("This group's history is too large to sync. Your games are saved on this device.");
+        tooLargeShown = true;
+      } else {
         setOnline(false);
         schedulePush(15000); // keep trying; the edit stays cached and marked unsynced meanwhile
       }
@@ -469,6 +493,12 @@
     const d = new Date(iso + "T00:00:00");
     if (isNaN(d)) return "";
     return d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  }
+
+  // Games from another year carry it (Uno ’25), so last December's games don't read like this one's.
+  function yearMark(iso) {
+    const year = String(iso || "").slice(0, 4);
+    return /^\d{4}$/.test(year) && year !== todayISO().slice(0, 4) ? ` ’${year.slice(2)}` : "";
   }
 
   function fmtNum(n) {
@@ -703,7 +733,7 @@
             .join('<span class="sep">·</span>');
           return `
             <div class="game-row" data-edit-game="${escapeHtml(game.id)}">
-              <div class="game-date">${fmtDate(game.date)}<span>${escapeHtml(gameGt.label)}</span></div>
+              <div class="game-date">${fmtDate(game.date)}<span>${escapeHtml(gameGt.label)}${yearMark(game.date)}</span></div>
               <div class="game-scores">${parts}</div>
               <div class="game-chev">›</div>
             </div>`;
@@ -1333,7 +1363,8 @@
     document.body.appendChild(a);
     a.click();
     a.remove();
-    URL.revokeObjectURL(url);
+    // Some browsers (Safari) start the download after click() returns; revoking at once cancels it.
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
     toast("Backup exported");
   }
 
@@ -1363,9 +1394,9 @@
     openSheet(
       `
       <h2>Import backup?</h2>
-      <p style="color:var(--muted);margin:0 0 4px">This replaces all current data with the backup (${
+      <p style="color:var(--muted);margin:0 0 4px">This restores the ${
         data.groups.length
-      } group${data.groups.length === 1 ? "" : "s"}).</p>
+      } group${data.groups.length === 1 ? "" : "s"} in the backup. Your other groups stay as they are.</p>
       <div class="actions">
         <button class="btn ghost" data-close-sheet>Cancel</button>
         <button class="btn primary" data-confirm>Import</button>
@@ -1440,11 +1471,20 @@
     // Used to avoid a needless reload on the very first install.
     const hadController = !!navigator.serviceWorker.controller;
     let refreshing = false;
-    navigator.serviceWorker.addEventListener("controllerchange", () => {
-      if (!hadController || refreshing) return;
+    // A new version takes over in the background; the page reloads into it only while it's out of
+    // sight, so nobody loses scores they're halfway through typing.
+    let updateWaiting = false;
+    const reloadIfHidden = () => {
+      if (!updateWaiting || refreshing || !document.hidden) return;
       refreshing = true;
       window.location.reload();
+    };
+    navigator.serviceWorker.addEventListener("controllerchange", () => {
+      if (!hadController) return;
+      updateWaiting = true;
+      reloadIfHidden();
     });
+    document.addEventListener("visibilitychange", reloadIfHidden);
     window.addEventListener("load", () => {
       navigator.serviceWorker.register("sw.js").catch(() => {});
     });

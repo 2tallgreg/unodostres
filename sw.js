@@ -36,18 +36,24 @@ self.addEventListener("fetch", (e) => {
   // Never cache the API — account data must always be live.
   if (url.pathname.startsWith("/api/")) return;
 
-  // Network-first: fetch the freshest copy, fall back to cache when offline.
+  // Network-first: fetch the freshest copy, but on a connection that's up and not moving, use the
+  // cached copy after 4 seconds rather than leaving the app on its splash screen.
+  const network = fetch(req).then((res) => {
+    if (res && res.ok) {
+      const copy = res.clone();
+      e.waitUntil(caches.open(CACHE).then((c) => c.put(req, copy)).catch(() => {}));
+    }
+    return res;
+  });
+  const slow = new Promise((resolve) => setTimeout(resolve, 4000, null));
   e.respondWith(
-    fetch(req)
-      .then((res) => {
-        if (res && res.ok) {
-          const copy = res.clone();
-          caches.open(CACHE).then((c) => c.put(req, copy));
-        }
-        return res;
-      })
-      .catch(() =>
-        caches.match(req).then((hit) => hit || caches.match("./index.html"))
-      )
+    Promise.race([network.catch(() => null), slow]).then(
+      (res) =>
+        res ||
+        caches
+          .match(req)
+          .then((hit) => hit || caches.match("./index.html"))
+          .then((hit) => hit || network)
+    )
   );
 });
