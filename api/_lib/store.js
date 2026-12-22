@@ -37,6 +37,10 @@ export function ensureSchema() {
       data jsonb NOT NULL,
       updated_at timestamptz NOT NULL DEFAULT now()
     )`;
-  })();
+  })().catch((err) => {
+    // A cold-start hiccup shouldn't break this instance for good: try again on the next request.
+    _schema = null;
+    throw err;
+  });
   return _schema;
 }

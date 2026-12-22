@@ -1,5 +1,13 @@
 const GAME_TYPES = new Set(["uno", "dos", "tres"]);
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+// Group, player and game ids end up in page markup and score keys, so they are limited to the
+// characters the app's own ids use. Anything else is dropped rather than stored.
+const ID_RE = /^[a-z0-9_.:-]{1,120}$/i;
+
+function id(value) {
+  const s = String(value || "").trim();
+  return ID_RE.test(s) ? s : "";
+}
 
 function text(value, fallback, max) {
   const cleaned = String(value || "").trim().replace(/\s+/g, " ");
@@ -15,8 +23,8 @@ function normScores(rawScores, players) {
   const out = {};
   if (rawScores && typeof rawScores === "object") {
     for (const [rawId, rawValue] of Object.entries(rawScores)) {
-      const id = text(rawId, "", 120);
-      if (/^[a-z0-9_.:-]+$/i.test(id)) out[id] = score(rawValue);
+      const key = id(rawId);
+      if (key) out[key] = score(rawValue);
     }
   }
   for (const p of players) {
@@ -47,15 +55,17 @@ export function normMembers(arr) {
 
 export function normDeletedIds(arr) {
   if (!Array.isArray(arr)) return [];
-  return [...new Set(arr.map((id) => text(id, "", 120)).filter(Boolean))].slice(0, 100);
+  return [...new Set(arr.map(id).filter(Boolean))].slice(0, 100);
 }
 
 export function normGroup(input) {
   if (!input || typeof input !== "object") return null;
+  const groupId = id(input.id);
+  if (!groupId) return null;
   const players = Array.isArray(input.players)
     ? input.players
         .map((p) => ({
-          id: text(p && p.id, "", 120),
+          id: id(p && p.id),
           name: text(p && p.name, "Player", 80),
         }))
         .filter((p, index, arr) => p.id && arr.findIndex((x) => x.id === p.id) === index)
@@ -70,7 +80,7 @@ export function normGroup(input) {
           if (!game || typeof game !== "object") return null;
           const rawScores = game.scores && typeof game.scores === "object" ? game.scores : {};
           return {
-            id: text(game.id, "", 120),
+            id: id(game.id),
             date: date(game.date),
             gameType: gameType(game.gameType || type),
             scores: normScores(rawScores, players),
@@ -82,7 +92,7 @@ export function normGroup(input) {
     : [];
 
   return {
-    id: text(input.id, "", 120),
+    id: groupId,
     name: text(input.name, players.map((p) => p.name).join(" & ") || "Game group", 100),
     gameType: type,
     target: score(input.target) || null,

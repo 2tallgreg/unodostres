@@ -23,7 +23,11 @@ function parseCookies(header) {
   const out = {};
   (header || "").split(";").forEach((part) => {
     const i = part.indexOf("=");
-    if (i > -1) out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
+    if (i < 0) return;
+    // A malformed cookie from another app on the same domain is skipped, not fatal.
+    try {
+      out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
+    } catch {}
   });
   return out;
 }
@@ -33,7 +37,7 @@ export async function getUser(req) {
   const token = parseCookies(req.headers.cookie)[COOKIE];
   if (!token) return null;
   try {
-    const { payload } = await jwtVerify(token, secretKey());
+    const { payload } = await jwtVerify(token, secretKey(), { algorithms: ["HS256"] });
     return typeof payload.sub === "string" ? payload.sub : null;
   } catch {
     return null;

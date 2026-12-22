@@ -58,3 +58,21 @@ test("keeps only valid public sync data", () => {
   assert.equal(groups[0].games[0].gameType, "tres");
   assert.deepEqual(groups[0].games[0].scores, { a: 12, b: 0, extra: 999 });
 });
+
+test("drops ids that could break out of page markup", () => {
+  const group = normGroup({
+    id: "g1",
+    players: [
+      { id: "p1", name: "Ana" },
+      { id: "p2", name: "Bo" },
+      { id: 'x"><b>', name: "Sneaky" },
+    ],
+    games: [
+      { id: "ok-1", date: "2026-07-04", scores: { p1: 5, p2: 0 } },
+      { id: 'x"><img src=x>', date: "2026-07-05", scores: { p1: 1, p2: 2 } },
+    ],
+  });
+  assert.deepEqual(group.players.map((p) => p.id), ["p1", "p2"]);
+  assert.deepEqual(group.games.map((g) => g.id), ["ok-1"]);
+  assert.equal(normGroup({ id: "<g>", players: [{ id: "a" }, { id: "b" }] }), null);
+});
