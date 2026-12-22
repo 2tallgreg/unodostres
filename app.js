@@ -9,6 +9,11 @@
   const STATE_VERSION = 2;
   const EMAIL_KEY = "unodostres.email";
   const DEL_KEY = "unodostres.deleted";
+  // Sync bookkeeping: whether this device has edits the server hasn't confirmed, and which account
+  // the local copy belongs to (so it is never pushed into a different account).
+  const PENDING_KEY = "unodostres.pending";
+  const OWNER_KEY = "unodostres.owner";
+  const BACKUP_PREFIX = "unodostres.unsynced:";
   const UNO_COLORS = ["#e1543f", "#e8b13a", "#6aa55a", "#3f93a6"];
   const GAME_TYPES = {
     uno: {
@@ -163,9 +168,22 @@
   let online = navigator.onLine;
   let pushTimer = null;
   let syncing = false;
+  let pushAgain = false;
+  let editSeq = 0;
+  let pending = localStorage.getItem(PENDING_KEY) === "1";
+
+  function setPending(v) {
+    pending = v;
+    try {
+      if (v) localStorage.setItem(PENDING_KEY, "1");
+      else localStorage.removeItem(PENDING_KEY);
+    } catch {}
+  }
 
   // A local change: cache immediately, then sync to the cloud (debounced).
   function save() {
+    editSeq += 1;
+    setPending(true);
     cacheLocal();
     schedulePush();
   }
@@ -219,47 +237,108 @@
     return !!(modalRoot && modalRoot.innerHTML.trim());
   }
 
-  function schedulePush() {
+  function schedulePush(delay = 800) {
     persistDeleted();
     if (!session) return; // signed out → local cache only
     clearTimeout(pushTimer);
-    pushTimer = setTimeout(pushNow, 800);
+    pushTimer = setTimeout(pushNow, delay);
+  }
+
+  // Adopt the server's copy and redraw, but only if it changed: a quiet poll shouldn't redraw the
+  // screen or move the reader's place in a long history.
+  function adoptServer(groups) {
+    const before = JSON.stringify(state.groups);
+    applyServerGroups(groups);
+    if (JSON.stringify(state.groups) !== before && session) render({ scroll: false });
   }
 
   async function pushNow() {
-    if (!session || syncing) return;
+    if (!session) return;
+    if (syncing) {
+      // A change landed mid-push: send it once this push finishes instead of dropping it.
+      pushAgain = true;
+      return;
+    }
+    clearTimeout(pushTimer);
     syncing = true;
+    const sentSeq = editSeq;
+    const sentDeleted = deletedIds.slice();
     try {
       const resp = await api("/api/groups", {
         method: "POST",
-        body: { groups: state.groups, deletedIds },
+        body: { groups: state.groups, deletedIds: sentDeleted },
       });
-      deletedIds = [];
+      deletedIds = deletedIds.filter((id) => !sentDeleted.includes(id));
       persistDeleted();
       setOnline(true);
-      // Adopt the server's view only when the user isn't mid-edit in a sheet.
-      if (resp && resp.groups && !modalOpen()) applyServerGroups(resp.groups);
+      if (editSeq === sentSeq) {
+        setPending(false);
+        // Adopt the server's view only when the user isn't mid-edit in a sheet.
+        if (resp && resp.groups && !modalOpen()) adoptServer(resp.groups);
+      } else {
+        pushAgain = true; // newer edits than this push carried: keep them and send them next
+      }
     } catch (err) {
       if (err.status === 401) handleSignedOut();
-      else setOnline(false);
+      else {
+        setOnline(false);
+        schedulePush(15000); // keep trying; the edit stays cached and marked unsynced meanwhile
+      }
     } finally {
       syncing = false;
+      if (pushAgain && session) {
+        pushAgain = false;
+        schedulePush();
+      }
     }
   }
 
   async function pull() {
     if (!session) return;
+    // Unsynced edits go up first; the push brings the server's copy back down with them.
+    if (pending || syncing) {
+      if (!syncing) await pushNow();
+      return;
+    }
     try {
       const resp = await api("/api/groups");
       setOnline(true);
-      if (resp && resp.groups && !modalOpen()) {
-        applyServerGroups(resp.groups);
-        if (route().view !== "auth") render();
-      }
+      if (pending || syncing) return; // an edit landed while this pull was in flight
+      if (resp && resp.groups && !modalOpen()) adoptServer(resp.groups);
     } catch (err) {
       if (err.status === 401) handleSignedOut();
       else setOnline(false);
     }
+  }
+
+  // The local copy belongs to one account. If a different account signs in on this device, the
+  // previous account's unsynced edits are set aside under its own key rather than pushed into the
+  // new account, and come back when that account signs in again.
+  function claimLocalFor(email) {
+    const owner = localStorage.getItem(OWNER_KEY);
+    try {
+      if (owner && owner !== email) {
+        if (pending && state.groups.length) {
+          localStorage.setItem(BACKUP_PREFIX + owner, JSON.stringify({ state, deletedIds }));
+        }
+        state = { version: STATE_VERSION, groups: [] };
+        deletedIds = [];
+        setPending(false);
+        cacheLocal();
+        persistDeleted();
+      }
+      const saved = localStorage.getItem(BACKUP_PREFIX + email);
+      if (saved && (!owner || owner !== email)) {
+        const parsed = JSON.parse(saved);
+        state = normalizeState(parsed.state);
+        deletedIds = Array.isArray(parsed.deletedIds) ? parsed.deletedIds : [];
+        setPending(true);
+        cacheLocal();
+        persistDeleted();
+        localStorage.removeItem(BACKUP_PREFIX + email);
+      }
+      localStorage.setItem(OWNER_KEY, email);
+    } catch {}
   }
 
   function setOnline(v) {
@@ -379,7 +458,7 @@
     else location.hash = hash;
   }
 
-  window.addEventListener("hashchange", render);
+  window.addEventListener("hashchange", () => render());
 
   // Enter submits the auth form.
   document.addEventListener("keydown", (e) => {
@@ -393,7 +472,7 @@
 
   const app = document.getElementById("app");
 
-  function render() {
+  function render({ scroll = true } = {}) {
     if (!session) {
       renderAuth();
       return;
@@ -409,7 +488,7 @@
     } else {
       renderHome();
     }
-    window.scrollTo(0, 0);
+    if (scroll) window.scrollTo(0, 0);
   }
 
   function renderHome() {
@@ -1121,8 +1200,17 @@
             "Log out?",
             "This device will stop syncing and your local copy will be cleared. Your data stays safe in your account.",
             async () => {
+              if (pending) await pushNow();
+              if (pending && session && state.groups.length) {
+                // Couldn't reach the server: keep the unsynced edits for this account's next sign-in.
+                try {
+                  localStorage.setItem(BACKUP_PREFIX + session, JSON.stringify({ state, deletedIds }));
+                } catch {}
+              }
               try { await Auth.logout(); } catch (e) {}
               setSession(null);
+              setPending(false);
+              try { localStorage.removeItem(OWNER_KEY); } catch {}
               state = { version: STATE_VERSION, groups: [] };
               deletedIds = [];
               cacheLocal();
@@ -1327,6 +1415,13 @@
   // Pull the account's groups; if the account is empty but this device has
   // local groups, migrate them up so existing data isn't lost.
   async function loadAccountData() {
+    claimLocalFor(session);
+    if (pending) {
+      // Edits made offline or before a reload go up before the server's copy comes down.
+      // If the push fails, the local copy stays as it is and the push retries on its own.
+      await pushNow();
+      return;
+    }
     const resp = await api("/api/groups");
     const serverGroups = (resp && resp.groups) || [];
     if (serverGroups.length === 0 && state.groups.length > 0) {
@@ -1373,7 +1468,9 @@
 
   window.addEventListener("online", () => {
     setOnline(true);
-    if (session) pushNow().then(pull);
+    // Only send what this device changed; a device that was just offline with nothing new
+    // shouldn't push its older copy over everyone else's games.
+    if (session) (pending ? pushNow() : Promise.resolve()).then(pull);
   });
   window.addEventListener("offline", () => setOnline(false));
   document.addEventListener("visibilitychange", () => {
