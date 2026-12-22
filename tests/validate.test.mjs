@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { normGroup, normGroups } from "../api/_lib/validate.js";
+import { normGroup, normGroups, normVersions } from "../api/_lib/validate.js";
 
 test("normalizes legacy Uno groups without changing existing scores", () => {
   const group = normGroup({
@@ -75,4 +75,13 @@ test("drops ids that could break out of page markup", () => {
   assert.deepEqual(group.players.map((p) => p.id), ["p1", "p2"]);
   assert.deepEqual(group.games.map((g) => g.id), ["ok-1"]);
   assert.equal(normGroup({ id: "<g>", players: [{ id: "a" }, { id: "b" }] }), null);
+});
+
+test("reads back only well-formed server versions", () => {
+  const versions = normVersions([
+    { id: "g1", version: "2026-12-22 17:54:12.123456+00" },
+    { id: "g2", version: "yesterday" },
+    { id: "<g3>", version: "2026-12-22 17:54:12+00" },
+  ]);
+  assert.deepEqual([...versions], [["g1", "2026-12-22 17:54:12.123456+00"]]);
 });

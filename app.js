@@ -14,6 +14,9 @@
   const PENDING_KEY = "unodostres.pending";
   const OWNER_KEY = "unodostres.owner";
   const BACKUP_PREFIX = "unodostres.unsynced:";
+  // The last copy of each group this device got from the server: the common starting point when
+  // someone else's save lands on the same group before ours does.
+  const BASE_KEY = "unodostres.base";
   const UNO_COLORS = ["#e1543f", "#e8b13a", "#6aa55a", "#3f93a6"];
   const GAME_TYPES = {
     uno: {
@@ -228,9 +231,77 @@
     } catch {}
   }
 
+  let bases = (() => {
+    try {
+      return JSON.parse(localStorage.getItem(BASE_KEY)) || {};
+    } catch {
+      return {};
+    }
+  })();
+
+  function rememberBases(groups) {
+    bases = {};
+    // A deep copy: the app edits groups in place, and the base must stay as the server sent it.
+    for (const g of groups) bases[g.id] = JSON.parse(JSON.stringify(g));
+    try {
+      localStorage.setItem(BASE_KEY, JSON.stringify(bases));
+    } catch {}
+  }
+
   function applyServerGroups(groups) {
     state = normalizeState({ ...state, groups: Array.isArray(groups) ? groups : [] });
+    rememberBases(state.groups);
     cacheLocal();
+  }
+
+  // Three-way merge of one group: what this device started from (base), what it has now (mine) and
+  // the newer server copy (theirs). Games and players merge by id, so both people's new games stay.
+  // A side that changed something wins over a side that didn't; when both changed the same game,
+  // this device's version wins. Something deleted on one side and untouched on the other stays
+  // deleted. Without a base, nothing is treated as deleted, so no one's game is lost.
+  function mergeGroup(base, mine, theirs) {
+    const b = base || { players: [], games: [] };
+    const same = (x, y) => JSON.stringify(x) === JSON.stringify(y);
+    const pick = (key) => (same(mine[key], b[key]) ? theirs[key] : mine[key]);
+    const mergeList = (baseList, mineList, theirList) => {
+      const byId = (list) => new Map((list || []).map((item) => [item.id, item]));
+      const B = byId(baseList), M = byId(mineList), T = byId(theirList);
+      const out = [];
+      for (const id of new Set([...T.keys(), ...M.keys()])) {
+        const m = M.get(id), t = T.get(id), old = B.get(id);
+        if (m && t) out.push(same(m, old) ? t : m);
+        else if (m) { if (!old || !same(m, old)) out.push(m); }
+        else if (t) { if (!old || !same(t, old)) out.push(t); }
+      }
+      return out;
+    };
+    return normalizeGroup({
+      ...theirs,
+      name: pick("name"),
+      gameType: pick("gameType"),
+      target: pick("target"),
+      members: pick("members"),
+      players: mergeList(b.players, mine.players, theirs.players),
+      games: mergeList(b.games, mine.games, theirs.games),
+      version: theirs.version,
+    });
+  }
+
+  // Some pushed groups were saved by someone else first. Fold this device's edits into their newer
+  // copies, take the server copy of everything else, and push again from the new versions.
+  function resolveConflicts(serverGroups, conflicts) {
+    const mine = new Map(state.groups.map((g) => [g.id, g]));
+    const onServer = new Set(serverGroups.map((g) => g.id));
+    const merged = serverGroups.map((theirs) => {
+      const local = mine.get(theirs.id);
+      return local && conflicts.includes(theirs.id) ? mergeGroup(bases[theirs.id], local, theirs) : theirs;
+    });
+    // A group the server didn't take (none here yet) stays local rather than vanishing.
+    for (const g of state.groups) if (!onServer.has(g.id)) merged.push(g);
+    state = normalizeState({ ...state, groups: merged });
+    rememberBases(normalizeState({ groups: serverGroups }).groups);
+    cacheLocal();
+    if (session) render({ scroll: false });
   }
 
   function modalOpen() {
@@ -266,12 +337,20 @@
     try {
       const resp = await api("/api/groups", {
         method: "POST",
-        body: { groups: state.groups, deletedIds: sentDeleted },
+        body: { groups: state.groups, deletedIds: sentDeleted, merge: true },
       });
       deletedIds = deletedIds.filter((id) => !sentDeleted.includes(id));
       persistDeleted();
       setOnline(true);
-      if (editSeq === sentSeq) {
+      const conflicts = (resp && Array.isArray(resp.conflicts) && resp.conflicts) || [];
+      if (editSeq === sentSeq && conflicts.length && resp.groups) {
+        // Merge now unless a sheet is open, in which case try again once it closes.
+        if (modalOpen()) schedulePush(2000);
+        else {
+          resolveConflicts(resp.groups, conflicts);
+          pushAgain = true;
+        }
+      } else if (editSeq === sentSeq) {
         setPending(false);
         // Adopt the server's view only when the user isn't mid-edit in a sheet.
         if (resp && resp.groups && !modalOpen()) adoptServer(resp.groups);
@@ -324,6 +403,7 @@
         state = { version: STATE_VERSION, groups: [] };
         deletedIds = [];
         setPending(false);
+        rememberBases([]);
         cacheLocal();
         persistDeleted();
       }
@@ -1210,6 +1290,7 @@
               try { await Auth.logout(); } catch (e) {}
               setSession(null);
               setPending(false);
+              rememberBases([]);
               try { localStorage.removeItem(OWNER_KEY); } catch {}
               state = { version: STATE_VERSION, groups: [] };
               deletedIds = [];

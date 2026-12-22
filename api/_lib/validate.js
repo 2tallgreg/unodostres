@@ -102,6 +102,20 @@ export function normGroup(input) {
   };
 }
 
+// The version each pushed group was edited from: the server's own `updated_at::text`, echoed back.
+const VERSION_RE = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d{1,6})?[+-]\d{2}(:\d{2})?$/;
+
+export function normVersions(arr) {
+  const out = new Map();
+  if (!Array.isArray(arr)) return out;
+  for (const g of arr) {
+    const gid = id(g && g.id);
+    const version = String((g && g.version) || "");
+    if (gid && VERSION_RE.test(version)) out.set(gid, version);
+  }
+  return out;
+}
+
 export function normGroups(arr) {
   if (!Array.isArray(arr)) return [];
   return arr.map(normGroup).filter((g) => g && g.id).slice(0, 100);

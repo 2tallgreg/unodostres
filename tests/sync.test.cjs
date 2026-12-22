@@ -9,6 +9,7 @@ if (!src.includes('__t')) throw new Error('inject failed');
 function el() {
   const handler = { get(t, k) {
     if (k in t) return t[k];
+    if (k === 'then') return undefined; // not a promise, so awaiting a DOM call returns at once
     if (k === 'querySelector') return () => null;
     if (k === 'querySelectorAll') return () => [];
     if (k === 'classList') return { add(){}, remove(){}, toggle(){}, contains(){return false} };
@@ -17,9 +18,9 @@ function el() {
   }, set(t, k, v) { t[k] = v; return true; } };
   return new Proxy({ innerHTML: '', textContent: '' }, handler);
 }
-function makeEnv() {
+function makeEnv(shared) {
   const store = {}; const listeners = {};
-  const server = { groups: [], posts: 0, fail: false, delay: 0 };
+  const server = shared || { groups: [], posts: 0, fail: false, delay: 0 };
   const ls = { getItem: k => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = String(v); }, removeItem: k => { delete store[k]; } };
   const timers = [];
   const ctx = {
@@ -38,11 +39,20 @@ function makeEnv() {
         server.posts++;
         if (server.fail) return { ok: false, status: 500, json: async () => ({ error: 'x' }) };
         const body = JSON.parse(opts.body);
-        for (const g of body.groups) { const i = server.groups.findIndex(x => x.id === g.id); if (i >= 0) server.groups[i] = g; else server.groups.push(g); }
+        // Like api/groups.js: a group pushed from an older version is a conflict, not an overwrite.
+        const conflicts = [];
+        const strip = ({ version, ownerEmail, isOwner, ...rest }) => rest;
+        for (const g of body.groups) {
+          const i = server.groups.findIndex(x => x.id === g.id);
+          if (i < 0) { server.groups.push({ ...strip(g), version: 'v' + (++server.clock || (server.clock = 1)) }); continue; }
+          const stored = server.groups[i];
+          if (body.merge === true && g.version && stored.version && g.version !== stored.version) { conflicts.push(g.id); continue; }
+          if (JSON.stringify(strip(stored)) !== JSON.stringify(strip(g))) server.groups[i] = { ...strip(g), version: 'v' + (server.clock = (server.clock || 0) + 1) };
+        }
         server.groups = server.groups.filter(g => !body.deletedIds.includes(g.id));
         const snapshot = JSON.parse(JSON.stringify(server.groups));
         if (server.hold) await server.hold;
-        return ok({ groups: snapshot });
+        return ok({ groups: snapshot, conflicts });
       }
       return { ok: false, status: 404, json: async () => ({}) };
     },
@@ -94,3 +104,33 @@ test('sync never drops or misplaces an edit', async () => {
     assert.equal(env2.server.groups.length, 0, 'nothing pushed into the other account'); assert.ok(env2.store['unodostres.unsynced:a@b.co'], 'set aside');
      }
 });
+
+test('two people saving the same shared group keep both games', async () => {
+  const shared = { groups: [{ ...group([game('x')]), version: 'v0' }], posts: 0, fail: false, delay: 0, clock: 0 };
+  const a = makeEnv(shared), b = makeEnv(shared);
+  const ta = await boot(a), tb = await boot(b);
+  // Both start from the same copy, then each adds a game before seeing the other's.
+  ta.state.groups[0].games.push(game('a')); ta.save();
+  tb.state.groups[0].games.push(game('b')); tb.save();
+  await ta.pushNow();
+  await tb.pushNow(); // conflicts with a's save, merges, and queues another push
+  for (let i = 0; i < 3; i++) { await b.runTimers(); for (let j = 0; j < 5; j++) await tick(); }
+  assert.equal(ids(shared), 'a,b,x', 'the server keeps both new games');
+  assert.equal(ids(tb.state), 'a,b,x');
+  assert.equal(tb.pending, false);
+  await ta.pull();
+  assert.equal(ids(ta.state), 'a,b,x');
+});
+
+test('a game deleted on one device stays deleted while the other adds one', async () => {
+  const shared = { groups: [{ ...group([game('x'), game('y')]), version: 'v0' }], posts: 0, fail: false, delay: 0, clock: 0 };
+  const a = makeEnv(shared), b = makeEnv(shared);
+  const ta = await boot(a), tb = await boot(b);
+  ta.state.groups[0].games = ta.state.groups[0].games.filter((g) => g.id !== 'x'); ta.save();
+  tb.state.groups[0].games.push(game('b')); tb.save();
+  await ta.pushNow();
+  await tb.pushNow();
+  for (let i = 0; i < 3; i++) { await b.runTimers(); for (let j = 0; j < 5; j++) await tick(); }
+  assert.equal(ids(shared), 'b,y');
+});
+
