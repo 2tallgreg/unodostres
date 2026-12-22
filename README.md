@@ -35,8 +35,9 @@ user accounts.
 - **Optional game-over score** — set a threshold per group (e.g. 500); when
   anyone reaches it the lowest total wins the match, and the next game starts a
   new match from 0. The leaderboard shows the match in play, each player's
-  matches won, and the history marks where each match ended. Matches are worked
-  out from the games, so editing an old game or changing the score redraws them.
+  matches won, and the history marks where each match ended. A player added
+  partway through a match joins from the next one. Matches are worked out from
+  the games, so editing an old game or changing the score redraws them.
   Leave it blank for an endless tally. Progress bar shows who's closest to
   ending the match.
 - **Game history** — tap any game to edit or delete it; totals recompute.

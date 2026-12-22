@@ -562,33 +562,45 @@
   // With a game-over score, the tally is a run of matches. Each match ends with the
   // game that takes someone to the score, and the next game starts a fresh one.
   // Worked out from the games every time, so editing or deleting an old game, or
-  // changing the score, redraws the matches with nothing stored.
+  // changing the score, redraws the matches with nothing stored. A player added to
+  // the group partway through a match joins from the next match, so nobody wins a
+  // match they started late (or never played) by sitting at 0.
   function matches(group) {
     const target = group.target > 0 ? group.target : 0;
+    const roster = (date) => group.players.filter((p) => !p.since || p.since <= date);
     const done = [];
     let start = 0;
+    let players = null;
     if (target) {
       const totals = {};
       group.games.forEach((game, i) => {
+        if (!players) players = roster(game.date);
         let over = false;
-        for (const p of group.players) {
-          if (!playedIn(p, game)) continue;
+        for (const p of players) {
           totals[p.id] = (totals[p.id] || 0) + Number(game.scores[p.id] || 0);
           if (totals[p.id] >= target) over = true;
         }
         if (!over) return;
         const games = group.games.slice(start, i + 1);
-        const rows = standings(group, games);
-        const best = rows[0].total;
+        const rows = standings({ ...group, players }, games);
+        const best = rows.length ? rows[0].total : 0;
         done.push({ games, rows, winners: rows.filter((r) => r.total === best).map((r) => r.id) });
         start = i + 1;
+        players = null;
         for (const k in totals) delete totals[k];
       });
     }
     const games = group.games.slice(start);
+    const inPlay = target ? players || roster(todayISO()) : group.players;
+    const waiting = group.players.filter((p) => !inPlay.includes(p));
     const matchWins = {};
     for (const m of done) for (const id of m.winners) matchWins[id] = (matchWins[id] || 0) + 1;
-    return { target, done, current: { games, rows: standings(group, games) }, matchWins };
+    return {
+      target,
+      done,
+      current: { games, rows: standings({ ...group, players: inPlay }, games), waiting },
+      matchWins,
+    };
   }
 
   // What the leaderboard shows: the match in play, or the one that just ended until
@@ -731,6 +743,8 @@
     const inPlay = bd.games.length > 0;
     const matchWins = bd.m.matchWins;
     const anyMatchWon = bd.m.done.length > 0;
+    // Games won stays the all-time count, like matches won, even when the board shows one match.
+    const gameWins = Object.fromEntries(standings(g).map((r) => [r.id, r.wins]));
 
     const lb = st
       .map((row, i) => {
@@ -741,7 +755,7 @@
             <div class="lb-rank">${i + 1}</div>
             <div class="lb-name">${escapeHtml(row.name)} ${
           leader ? `<span class="crown">${bd.ended ? "🏆" : "👑"}</span>` : ""
-        }<div class="lb-wins">${row.wins} game${row.wins === 1 ? "" : "s"} won${
+        }<div class="lb-wins">${gameWins[row.id]} game${gameWins[row.id] === 1 ? "" : "s"} won${
           anyMatchWon ? ` · ${won} match${won === 1 ? "" : "es"}` : ""
         }</div></div>
             <div class="lb-score">${fmtNum(row.total)}</div>
@@ -753,7 +767,7 @@
     let targetBlock = "";
     if (bd.m.target && st.length && totalGames > 0) {
       const closest = st[st.length - 1]; // highest total = closest to ending the match
-      const label = bd.number > 1 || bd.ended ? `Match ${bd.number}` : escapeHtml(gt.label);
+      const waiting = bd.m.current.waiting;
       if (bd.ended) {
         targetBlock = `
         <div class="target-bar"><div class="target-fill" style="width:100%"></div></div>
@@ -765,9 +779,15 @@
         const pct = Math.min(100, Math.round((closest.total / bd.m.target) * 100));
         targetBlock = `
         <div class="target-bar"><div class="target-fill" style="width:${pct}%"></div></div>
-        <div class="target-note">${label} ends at ${fmtNum(bd.m.target)} · ${escapeHtml(closest.name)} is ${fmtNum(
+        <div class="target-note">Match ${bd.number} ends at ${fmtNum(bd.m.target)} · ${escapeHtml(closest.name)} is ${fmtNum(
           bd.m.target - closest.total
-        )} away</div>`;
+        )} away</div>${
+          waiting.length
+            ? `<div class="target-note">${escapeHtml(waiting.map((p) => p.name).join(" & "))} join${
+                waiting.length === 1 ? "s" : ""
+              } from match ${bd.number + 1}.</div>`
+            : ""
+        }`;
       }
     }
 

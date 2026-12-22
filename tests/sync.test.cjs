@@ -174,7 +174,25 @@ test('a game-over score splits the tally into matches', async () => {
   t.renderGroup(endless);
   assert.doesNotMatch(t.app.innerHTML, /match/i);
 
-  // A player added late only counts from the day they joined, within a match too.
-  const late = { ...grp, players: [...grp.players, { id: 'p3', name: 'C', since: '2026-12-04' }], games: grp.games.map((x) => ({ ...x, scores: { ...x.scores, p3: 999 } })) };
-  assert.deepEqual(t.matches(late).done[0].games.map((x) => x.id), ['1', '2', '3'], 'C\'s 999 before joining does not end match 1');
+  // A player added partway through a match joins from the next one, so they can't win a
+  // match they started late at 0, or one they never played.
+  const late = { ...grp, players: [...grp.players, { id: 'p3', name: 'C', since: '2026-12-02' }] };
+  const lm = t.matches(late);
+  assert.deepEqual(lm.done[0].games.map((x) => x.id), ['1', '2', '3']);
+  assert.deepEqual(lm.done[0].winners, ['p1'], 'C, at 0 and joined mid-match, does not win match 1');
+  assert.deepEqual(lm.done[0].rows.map((r) => r.id).sort(), ['p1', 'p2']);
+  assert.deepEqual(lm.current.rows.map((r) => r.id).sort(), ['p1', 'p2', 'p3'], 'C plays match 2');
+  const joinsLater = { ...grp, players: [...grp.players, { id: 'p3', name: 'C', since: '2026-12-10' }], games: grp.games.slice(0, 3) };
+  assert.deepEqual(t.matches(joinsLater).done[0].winners, ['p1'], 'a player who never played match 1 cannot win it');
+  const midMatch = { ...grp, players: [...grp.players, { id: 'p3', name: 'C', since: '2026-12-04' }], games: [...grp.games, g('5', '2026-12-05', 5, 0)] };
+  // Match 2 began on 12-04, the day C joined, so C is in it; joining on 12-05 would wait.
+  assert.ok(t.matches(midMatch).current.rows.some((r) => r.id === 'p3'));
+  const waits = { ...midMatch, players: [...grp.players, { id: 'p3', name: 'C', since: '2026-12-05' }] };
+  assert.deepEqual(t.matches(waits).current.waiting.map((p) => p.id), ['p3']);
+  t.renderGroup(waits);
+  assert.match(t.app.innerHTML, /C joins from match 3/);
+
+  // Games won on the board stays the all-time count.
+  t.renderGroup(grp);
+  assert.match(t.app.innerHTML, /2 games won · 1 match</, 'A won games 1 and 3 across both matches');
 });
