@@ -239,6 +239,8 @@ html, body {
 .target-fill { height: 100%; background: var(--accent); border-radius: 6px; transition: width 0.3s; }
 .target-note { color: var(--muted); font-size: 13px; padding: 0 16px 14px; }
 .target-note.win { color: var(--green); font-weight: 700; }
+.target-note + .target-note { margin-top: -8px; }
+.match-end { color: var(--muted); font-size: 12px; font-weight: 700; letter-spacing: .02em; padding: 10px 16px 4px; }
 
 /* ---------- Game history ---------- */
 .game-row {
