@@ -42,7 +42,7 @@ export default async function handler(req, res) {
     }
 
     if (req.method === "POST") {
-      const body = await readJson(req, { maxBytes: 300000 });
+      const body = await readJson(req, { maxBytes: 1000000 });
       const groups = normGroups(body.groups);
       const deletedIds = normDeletedIds(body.deletedIds);
       // Only an app that knows how to merge asks for version checks; a tab still running the older
@@ -50,17 +50,36 @@ export default async function handler(req, res) {
       const versions = body.merge === true ? normVersions(body.groups) : new Map();
       const conflicts = [];
 
-      // Only an owner may delete a group outright.
+      // Only an owner may delete a group outright. A member "deleting" a shared group is leaving it:
+      // they come off its member list, so it stops coming back to their devices.
       if (deletedIds.length) {
         await sql`DELETE FROM groups WHERE id = ANY(${deletedIds}::text[]) AND owner_email = ${user}`;
+        await sql`UPDATE groups
+                  SET data = jsonb_set(data, '{members}', (
+                        SELECT coalesce(jsonb_agg(m), '[]'::jsonb)
+                        FROM jsonb_array_elements(coalesce(data->'members', '[]'::jsonb)) AS m
+                        WHERE m <> to_jsonb(${user}::text))),
+                      updated_at = now()
+                  WHERE id = ANY(${deletedIds}::text[]) AND owner_email <> ${user}
+                    AND coalesce(data->'members', '[]'::jsonb) @> jsonb_build_array(${user}::text)`;
       }
 
       // A ceiling on groups per owner, so repeated pushes with fresh ids can't grow an account forever.
       const [{ count: owned }] = await sql`SELECT count(*)::int AS count FROM groups WHERE owner_email = ${user}`;
       let room = Math.max(0, MAX_OWNED - owned);
 
+      // One read for every pushed group, rather than one per group.
+      const ids = groups.map((g) => g.id);
+      const current = new Map(
+        (ids.length
+          ? await sql`SELECT id, owner_email, data, updated_at::text AS version FROM groups WHERE id = ANY(${ids}::text[])`
+          : []
+        ).map((row) => [row.id, row])
+      );
+
       for (const g of groups) {
-        const existing = await sql`SELECT owner_email, data, updated_at::text AS version FROM groups WHERE id = ${g.id}`;
+        const row = current.get(g.id);
+        const existing = row ? [row] : [];
 
         if (!existing.length) {
           // New group — the creator becomes the owner.
