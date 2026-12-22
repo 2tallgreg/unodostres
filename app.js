@@ -994,9 +994,11 @@
                 }
               );
             } else if (mi === "leave") {
-              // Just drop it from this device; the owner still has it.
+              // Taken off the member list on the server too, so the group doesn't come back on the
+              // next sync. The owner and other members keep it.
               state.groups = state.groups.filter((x) => x.id !== group.id);
-              cacheLocal();
+              if (!deletedIds.includes(group.id)) deletedIds.push(group.id);
+              save();
               closeSheet();
               go("#/");
               toast("Left group");

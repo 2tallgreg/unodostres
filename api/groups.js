@@ -50,9 +50,18 @@ export default async function handler(req, res) {
       const versions = body.merge === true ? normVersions(body.groups) : new Map();
       const conflicts = [];
 
-      // Only an owner may delete a group outright.
+      // Only an owner may delete a group outright. A member "deleting" a shared group is leaving it:
+      // they come off its member list, so it stops coming back to their devices.
       if (deletedIds.length) {
         await sql`DELETE FROM groups WHERE id = ANY(${deletedIds}::text[]) AND owner_email = ${user}`;
+        await sql`UPDATE groups
+                  SET data = jsonb_set(data, '{members}', (
+                        SELECT coalesce(jsonb_agg(m), '[]'::jsonb)
+                        FROM jsonb_array_elements(coalesce(data->'members', '[]'::jsonb)) AS m
+                        WHERE m <> to_jsonb(${user}::text))),
+                      updated_at = now()
+                  WHERE id = ANY(${deletedIds}::text[]) AND owner_email <> ${user}
+                    AND coalesce(data->'members', '[]'::jsonb) @> jsonb_build_array(${user}::text)`;
       }
 
       // A ceiling on groups per owner, so repeated pushes with fresh ids can't grow an account forever.
