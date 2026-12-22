@@ -1,0 +1,96 @@
+// Drives app.js's sync code in a bare VM with a fake DOM and an in-memory server.
+const fs = require('fs'), vm = require('vm'), assert = require('assert'), path = require('path'), test = require('node:test');
+const src = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8').replace(/\n  boot\(\);\n\}\)\(\);\s*$/, `
+  globalThis.__t = { get state(){return state}, set state(v){state=v}, save, pushNow, pull, get pending(){return pending}, loadAccountData };
+  boot();
+})();`);
+if (!src.includes('__t')) throw new Error('inject failed');
+
+function el() {
+  const handler = { get(t, k) {
+    if (k in t) return t[k];
+    if (k === 'querySelector') return () => null;
+    if (k === 'querySelectorAll') return () => [];
+    if (k === 'classList') return { add(){}, remove(){}, toggle(){}, contains(){return false} };
+    if (k === 'style' || k === 'dataset') return {};
+    return () => el();
+  }, set(t, k, v) { t[k] = v; return true; } };
+  return new Proxy({ innerHTML: '', textContent: '' }, handler);
+}
+function makeEnv() {
+  const store = {}; const listeners = {};
+  const server = { groups: [], posts: 0, fail: false, delay: 0 };
+  const ls = { getItem: k => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = String(v); }, removeItem: k => { delete store[k]; } };
+  const timers = [];
+  const ctx = {
+    console, JSON, Math, Date, Number, String, Object, Array, Set, Map, Promise, Error, URL,
+    localStorage: ls, navigator: { onLine: true, serviceWorker: { controller: null, register: () => Promise.resolve(), addEventListener(){} } },
+    location: { hash: '#/', reload(){} },
+    document: { hidden: false, getElementById: () => el(), createElement: () => el(), body: el(), addEventListener(t, f){ (listeners['d'+t] ||= []).push(f); }, querySelector: () => null },
+    window: null, setTimeout: (f, ms) => { const id = timers.length; timers.push({ f, ms }); return id; }, clearTimeout: id => { if (timers[id]) timers[id].f = null; },
+    setInterval: () => 0, requestAnimationFrame: f => f(),
+    fetch: async (path, opts = {}) => {
+      if (server.delay) await new Promise(r => setImmediate(r)), await server.wait;
+      const ok = (b) => ({ ok: true, status: 200, json: async () => b });
+      if (path === '/api/auth/me') return ok({ email: 'a@b.co' });
+      if (path === '/api/groups' && (opts.method || 'GET') === 'GET') return ok({ groups: JSON.parse(JSON.stringify(server.groups)) });
+      if (path === '/api/groups') {
+        server.posts++;
+        if (server.fail) return { ok: false, status: 500, json: async () => ({ error: 'x' }) };
+        const body = JSON.parse(opts.body);
+        for (const g of body.groups) { const i = server.groups.findIndex(x => x.id === g.id); if (i >= 0) server.groups[i] = g; else server.groups.push(g); }
+        server.groups = server.groups.filter(g => !body.deletedIds.includes(g.id));
+        const snapshot = JSON.parse(JSON.stringify(server.groups));
+        if (server.hold) await server.hold;
+        return ok({ groups: snapshot });
+      }
+      return { ok: false, status: 404, json: async () => ({}) };
+    },
+  };
+  ctx.window = { addEventListener(t, f){ (listeners['w'+t] ||= []).push(f); }, scrollTo(){}, location: ctx.location };
+  ctx.globalThis = ctx;
+  return { ctx, store, server, listeners, timers, async runTimers() { for (const t of timers.splice(0)) if (t.f) await t.f(); } };
+}
+const group = (games) => ({ id: 'g1', name: 'G', gameType: 'uno', target: null, players: [{ id: 'p1', name: 'A' }, { id: 'p2', name: 'B' }], games, members: [] });
+const game = (id) => ({ id, date: '2026-12-01', gameType: 'uno', scores: { p1: 1, p2: 2 } });
+const tick = () => new Promise(r => setImmediate(r));
+async function boot(env) { env.ctx.localStorage.setItem('unodostres.email', 'a@b.co'); vm.createContext(env.ctx); vm.runInContext(src, env.ctx); for (let i = 0; i < 10; i++) await tick(); return env.ctx.__t; }
+const ids = s => s.groups[0].games.map(g => g.id).sort().join(',');
+
+test('sync never drops or misplaces an edit', async () => {
+  // 1. An edit made while a push is in flight survives and goes up next.
+  { const env = makeEnv(); env.server.groups = [group([game('x')])]; const t = await boot(env);
+    let release; env.server.hold = new Promise(r => (release = r));
+    t.state.groups[0].games.push(game('a')); t.save(); const p = t.pushNow(); await tick();
+    t.state.groups[0].games.push(game('b')); t.save();
+    release(); await p; env.server.hold = null; for (let i = 0; i < 5; i++) await tick();
+    assert.equal(ids(t.state), 'a,b,x', 'local keeps b after the first push returns');
+    await env.runTimers(); for (let i = 0; i < 5; i++) await tick();
+    assert.equal(ids(env.server), 'a,b,x', 'server gets b on the follow-up push');
+    assert.equal(t.pending, false);  }
+  // 2. A pull while an edit is unsynced pushes instead of overwriting.
+  { const env = makeEnv(); env.server.groups = [group([game('x')])]; const t = await boot(env);
+    t.state.groups[0].games.push(game('c')); t.save(); await t.pull(); for (let i = 0; i < 5; i++) await tick();
+    assert.equal(ids(t.state), 'c,x'); assert.equal(ids(env.server), 'c,x');  }
+  // 3. A failed push keeps the edit, stays pending across a reload, and retries.
+  { const env = makeEnv(); env.server.groups = [group([game('x')])]; const t = await boot(env);
+    env.server.fail = true; t.state.groups[0].games.push(game('d')); t.save(); await t.pushNow();
+    assert.equal(t.pending, true); assert.ok(env.timers.some(x => x.f && x.ms === 15000), 'retry scheduled');
+    await t.pull(); assert.equal(ids(t.state), 'd,x', 'pull did not wipe it');
+    env.server.fail = false;
+    // reload: new page on the same storage
+    const env2 = makeEnv(); Object.assign(env2.store, env.store); env2.server.groups = env.server.groups; const t2 = await boot(env2);
+    assert.equal(ids(env2.server), 'd,x', 'boot pushed the unsynced edit'); assert.equal(t2.pending, false);  }
+  // 4. Coming back online with nothing new doesn't push.
+  { const env = makeEnv(); env.server.groups = [group([game('x')])]; await boot(env); const before = env.server.posts;
+    for (const f of env.listeners.wonline) f(); for (let i = 0; i < 5; i++) await tick();
+    assert.equal(env.server.posts, before);  }
+  // 5. Another account signing in doesn't receive the first account's unsynced edits.
+  { const env = makeEnv(); env.server.groups = [group([game('x')])]; const t = await boot(env);
+    env.server.fail = true; t.state.groups[0].games.push(game('e')); t.save(); await t.pushNow();
+    env.store['unodostres.email'] = 'other@b.co';
+    const env2 = makeEnv(); Object.assign(env2.store, env.store); env2.server.groups = []; env2.ctx.fetch = ((f) => async (p, o) => p === '/api/auth/me' ? ({ ok: true, status: 200, json: async () => ({ email: 'other@b.co' }) }) : f(p, o))(env2.ctx.fetch);
+    const t2 = await boot(env2);
+    assert.equal(env2.server.groups.length, 0, 'nothing pushed into the other account'); assert.ok(env2.store['unodostres.unsynced:a@b.co'], 'set aside');
+     }
+});
