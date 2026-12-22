@@ -64,10 +64,11 @@ export function normGroup(input) {
   if (!groupId) return null;
   const players = Array.isArray(input.players)
     ? input.players
-        .map((p) => ({
-          id: id(p && p.id),
-          name: text(p && p.name, "Player", 80),
-        }))
+        .map((p) => {
+          const player = { id: id(p && p.id), name: text(p && p.name, "Player", 80) };
+          if (p && /^\d{4}-\d{2}-\d{2}$/.test(String(p.since || ""))) player.since = String(p.since);
+          return player;
+        })
         .filter((p, index, arr) => p.id && arr.findIndex((x) => x.id === p.id) === index)
         .slice(0, 20)
     : [];

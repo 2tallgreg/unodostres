@@ -94,10 +94,15 @@
     const id = cleanText(group && group.id, uid(), 120);
     const players = Array.isArray(group && group.players)
       ? group.players
-          .map((p) => ({
-            id: cleanText(p && p.id, uid(), 120),
-            name: cleanText(p && p.name, "Player", 80),
-          }))
+          .map((p) => {
+            const player = {
+              id: cleanText(p && p.id, uid(), 120),
+              name: cleanText(p && p.name, "Player", 80),
+            };
+            // A player added to an existing group only takes part in games from that day on.
+            if (p && /^\d{4}-\d{2}-\d{2}$/.test(String(p.since || ""))) player.since = String(p.since);
+            return player;
+          })
           .filter((p, index, arr) => p.name && arr.findIndex((x) => x.id === p.id) === index)
           .slice(0, 20)
       : [];
@@ -488,6 +493,11 @@
   }
 
   // Cumulative totals + win counts for a group.
+  // Whether a player was part of a game: everyone, except a player added later, for earlier games.
+  function playedIn(p, game) {
+    return !p.since || game.date >= p.since;
+  }
+
   function standings(group) {
     const rows = group.players.map((p) => ({
       id: p.id,
@@ -500,6 +510,7 @@
     for (const game of group.games) {
       let min = Infinity;
       for (const p of group.players) {
+        if (!playedIn(p, game)) continue;
         const v = Number(game.scores[p.id] || 0);
         if (byId[p.id]) byId[p.id].total += v;
         if (v < min) min = v;
@@ -507,7 +518,7 @@
       // Uno scoring: the round winner goes out with 0 — the LOWEST score wins.
       if (min < Infinity) {
         for (const p of group.players) {
-          if (Number(game.scores[p.id] || 0) === min && byId[p.id]) {
+          if (playedIn(p, game) && Number(game.scores[p.id] || 0) === min && byId[p.id]) {
             byId[p.id].wins += 1;
           }
         }
@@ -679,8 +690,9 @@
           const gameGt = gameType(game.gameType || g.gameType);
           let min = Infinity;
           for (const p of g.players)
-            min = Math.min(min, Number(game.scores[p.id] || 0));
+            if (playedIn(p, game)) min = Math.min(min, Number(game.scores[p.id] || 0));
           const parts = g.players
+            .filter((p) => playedIn(p, game))
             .map((p) => {
               const v = Number(game.scores[p.id] || 0);
               const win = v === min;
@@ -1202,7 +1214,8 @@
         const addPlayer = () => {
           const v = playerInput.value.trim();
           if (!v) return;
-          players.push({ id: uid(), name: v });
+          // Joining an existing group: earlier games don't count for or against the new player.
+          players.push(group && group.games.length ? { id: uid(), name: v, since: todayISO() } : { id: uid(), name: v });
           playerInput.value = "";
           playerInput.focus();
           renderPlayers(sheet);
