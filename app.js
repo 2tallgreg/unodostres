@@ -596,7 +596,7 @@
               : "No games yet";
             const shared = (g.members && g.members.length) || g.isOwner === false;
             return `
-              <div class="group-row" data-go="#/g/${encodeURIComponent(g.id)}">
+              <div class="group-row" role="button" tabindex="0" data-go="#/g/${encodeURIComponent(g.id)}">
                 <div class="group-badge" style="background:${colorFor(g.id)}">${escapeHtml(
               initials(g.name)
             )}</div>
@@ -690,7 +690,7 @@
             })
             .join('<span class="sep">·</span>');
           return `
-            <div class="game-row" data-edit-game="${escapeHtml(game.id)}">
+            <div class="game-row" role="button" tabindex="0" aria-label="Edit this game" data-edit-game="${escapeHtml(game.id)}">
               <div class="game-date">${fmtDate(game.date)}<span>${escapeHtml(gameGt.label)}</span></div>
               <div class="game-scores">${parts}</div>
               <div class="game-chev">›</div>
@@ -729,20 +729,50 @@
 
   const modalRoot = document.getElementById("modal-root");
 
+  // Where focus was before a sheet opened, so closing the sheet puts it back.
+  let sheetOpener = null;
+
   function openSheet(innerHTML, onMount) {
+    if (!modalOpen()) sheetOpener = document.activeElement;
     modalRoot.innerHTML = `
       <div class="sheet-backdrop" data-close-sheet>
-        <div class="sheet" role="dialog" aria-modal="true">
+        <div class="sheet" role="dialog" aria-modal="true" tabindex="-1">
           <div class="grab"></div>
           ${innerHTML}
         </div>
       </div>`;
-    if (onMount) onMount(modalRoot.querySelector(".sheet"));
+    const sheet = modalRoot.querySelector(".sheet");
+    // Screen readers announce the sheet by its heading.
+    const title = sheet.querySelector("h2");
+    if (title) {
+      title.id = "sheet-title";
+      sheet.setAttribute("aria-labelledby", "sheet-title");
+    }
+    if (onMount) onMount(sheet);
+    // Move focus into the sheet unless it already put focus on a field.
+    if (!sheet.contains(document.activeElement)) sheet.focus({ preventScroll: true });
   }
 
   function closeSheet() {
     modalRoot.innerHTML = "";
+    const opener = sheetOpener;
+    sheetOpener = null;
+    if (opener && opener.isConnected && typeof opener.focus === "function") opener.focus({ preventScroll: true });
   }
+
+  // Keyboard: Escape closes a sheet, and Enter or Space works the rows and menu items that act
+  // as buttons, the same as a tap.
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && modalOpen()) {
+      e.preventDefault();
+      closeSheet();
+      return;
+    }
+    if ((e.key === "Enter" || e.key === " ") && e.target.matches && e.target.matches('[role="button"]:not(button)')) {
+      e.preventDefault();
+      e.target.click();
+    }
+  });
 
   function toast(msg) {
     const t = document.createElement("div");
@@ -763,7 +793,7 @@
           (p, i) =>
             `<span class="player-chip">${escapeHtml(
               p
-            )}<span class="x" data-rm="${i}">✕</span></span>`
+            )}<span class="x" role="button" tabindex="0" aria-label="Remove player" data-rm="${i}">✕</span></span>`
         )
         .join("");
       sheet.querySelector("[data-players]").innerHTML =
@@ -876,7 +906,7 @@
         (p) => `
         <div class="score-input-row">
           <div class="pname">${escapeHtml(p.name)}</div>
-          <input type="number" inputmode="numeric" data-score="${escapeHtml(p.id)}"
+          <input type="number" inputmode="numeric" aria-label="${escapeHtml(p.name)} score" data-score="${escapeHtml(p.id)}"
                  value="${existing && existing.scores[p.id] != null ? existing.scores[p.id] : ""}"
                  placeholder="0" />
         </div>`
@@ -952,23 +982,23 @@
     openSheet(
       `
       <h2>${escapeHtml(group.name)}</h2>
-      <div class="menu-item" data-mi="edit"><span class="mi-icon">✏️</span> Edit name &amp; players</div>
-      <div class="menu-item" data-mi="game-type"><span class="mi-icon">🃏</span> Game type · ${escapeHtml(
+      <div class="menu-item" role="button" tabindex="0" data-mi="edit"><span class="mi-icon" aria-hidden="true">✏️</span> Edit name &amp; players</div>
+      <div class="menu-item" role="button" tabindex="0" data-mi="game-type"><span class="mi-icon" aria-hidden="true">🃏</span> Game type · ${escapeHtml(
         gt.label
       )}</div>
-      <div class="menu-item" data-mi="target"><span class="mi-icon">🎯</span> Game-over score ${
+      <div class="menu-item" role="button" tabindex="0" data-mi="target"><span class="mi-icon" aria-hidden="true">🎯</span> Game-over score ${
         group.target ? "· " + fmtNum(group.target) : "· off"
       }</div>
-      <div class="menu-item" data-mi="share"><span class="mi-icon">👥</span> ${
+      <div class="menu-item" role="button" tabindex="0" data-mi="share"><span class="mi-icon" aria-hidden="true">👥</span> ${
         owner
           ? `Share group ${shareCount ? "· " + shareCount + " invited" : ""}`
           : "Sharing"
       }</div>
-      <div class="menu-item" data-mi="export"><span class="mi-icon">⬇️</span> Export backup (JSON)</div>
+      <div class="menu-item" role="button" tabindex="0" data-mi="export"><span class="mi-icon" aria-hidden="true">⬇️</span> Export backup (JSON)</div>
       ${
         owner
-          ? `<div class="menu-item danger" data-mi="delete"><span class="mi-icon">🗑️</span> Delete group</div>`
-          : `<div class="menu-item danger" data-mi="leave"><span class="mi-icon">🚪</span> Leave group</div>`
+          ? `<div class="menu-item danger" role="button" tabindex="0" data-mi="delete"><span class="mi-icon" aria-hidden="true">🗑️</span> Delete group</div>`
+          : `<div class="menu-item danger" role="button" tabindex="0" data-mi="leave"><span class="mi-icon" aria-hidden="true">🚪</span> Leave group</div>`
       }
     `,
       (sheet) => {
@@ -1066,7 +1096,7 @@
             .map(
               (m, i) =>
                 `<span class="player-chip">${escapeHtml(m)}${
-                  owner ? `<span class="x" data-rm="${i}">✕</span>` : ""
+                  owner ? `<span class="x" role="button" tabindex="0" aria-label="Remove player" data-rm="${i}">✕</span>` : ""
                 }</span>`
             )
             .join("")
@@ -1169,7 +1199,7 @@
       const chips = players
         .map(
           (p, i) =>
-            `<span class="player-chip">${escapeHtml(p.name)}<span class="x" data-rm="${i}">✕</span></span>`
+            `<span class="player-chip">${escapeHtml(p.name)}<span class="x" role="button" tabindex="0" aria-label="Remove player" data-rm="${i}">✕</span></span>`
         )
         .join("");
       sheet.querySelector("[data-players]").innerHTML = chips;
@@ -1261,9 +1291,9 @@
             }</p>`
           : ""
       }
-      <div class="menu-item" data-mi="export"><span class="mi-icon">⬇️</span> Export backup (JSON)</div>
-      <div class="menu-item" data-mi="import"><span class="mi-icon">⬆️</span> Import backup</div>
-      <div class="menu-item danger" data-mi="logout"><span class="mi-icon">🚪</span> Log out</div>
+      <div class="menu-item" role="button" tabindex="0" data-mi="export"><span class="mi-icon" aria-hidden="true">⬇️</span> Export backup (JSON)</div>
+      <div class="menu-item" role="button" tabindex="0" data-mi="import"><span class="mi-icon" aria-hidden="true">⬆️</span> Import backup</div>
+      <div class="menu-item danger" role="button" tabindex="0" data-mi="logout"><span class="mi-icon" aria-hidden="true">🚪</span> Log out</div>
       <p class="hint" style="margin-top:16px">Scores sync to your account, so you and anyone you share a group with see the same tally across devices. Export anytime for a personal backup.</p>
     `,
       (sheet) => {

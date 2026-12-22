@@ -587,3 +587,8 @@ input[type="number"] { font-variant-numeric: tabular-nums; }
   max-width: 92vw;
   text-align: center;
 }
+
+/* The sheet takes focus when it opens so screen readers start there; it needs no ring of its own. */
+.sheet:focus { outline: none; }
+/* Rows and menu items that act as buttons show where keyboard focus is. */
+[role="button"]:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
