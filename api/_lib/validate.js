@@ -88,7 +88,8 @@ export function normGroup(input) {
         })
         .filter(Boolean)
         .filter((game, index, arr) => game.id && arr.findIndex((x) => x.id === game.id) === index)
-        .slice(0, 2000)
+        .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0))
+        .slice(-2000)
     : [];
 
   return {
