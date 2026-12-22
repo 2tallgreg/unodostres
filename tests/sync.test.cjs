@@ -1,7 +1,7 @@
 // Drives app.js's sync code in a bare VM with a fake DOM and an in-memory server.
 const fs = require('fs'), vm = require('vm'), assert = require('assert'), path = require('path'), test = require('node:test');
 const src = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8').replace(/\n  boot\(\);\n\}\)\(\);\s*$/, `
-  globalThis.__t = { get state(){return state}, set state(v){state=v}, save, pushNow, pull, get pending(){return pending}, loadAccountData };
+  globalThis.__t = { get state(){return state}, set state(v){state=v}, save, pushNow, pull, get pending(){return pending}, loadAccountData, matches, board, renderGroup, renderHome, get app(){return app} };
   boot();
 })();`);
 if (!src.includes('__t')) throw new Error('inject failed');
@@ -134,3 +134,47 @@ test('a game deleted on one device stays deleted while the other adds one', asyn
   assert.equal(ids(shared), 'b,y');
 });
 
+
+test('a game-over score splits the tally into matches', async () => {
+  const env = makeEnv(); const t = await boot(env);
+  const g = (id, date, a, b) => ({ id, date, gameType: 'uno', scores: { p1: a, p2: b } });
+  const grp = { ...group([g('1', '2026-12-01', 0, 60), g('2', '2026-12-02', 50, 0), g('3', '2026-12-03', 0, 45), g('4', '2026-12-04', 20, 0)]), target: 100 };
+  // Game 3 takes B to 105, so match 1 is games 1 to 3: A 50, B 105. Game 4 starts match 2.
+  let m = t.matches(grp);
+  assert.equal(m.done.length, 1);
+  assert.deepEqual(m.done[0].games.map((x) => x.id), ['1', '2', '3']);
+  assert.deepEqual(m.done[0].winners, ['p1']);
+  assert.deepEqual(m.current.games.map((x) => x.id), ['4']);
+  assert.deepEqual(m.current.rows.map((r) => [r.id, r.total]), [['p2', 0], ['p1', 20]]);
+  assert.deepEqual(m.matchWins, { p1: 1 });
+  let bd = t.board(grp);
+  assert.equal(bd.number, 2); assert.equal(bd.ended, null);
+  t.state.groups = [grp]; t.renderGroup(grp);
+  assert.match(t.app.innerHTML, /Match 2 ends at 100/);
+  assert.match(t.app.innerHTML, /1 match</);
+  assert.match(t.app.innerHTML, /A won match 1/);
+
+  // Right after the deciding game, the board still shows the finished match.
+  const just = { ...grp, games: grp.games.slice(0, 3) };
+  bd = t.board(just);
+  assert.equal(bd.number, 1); assert.ok(bd.ended);
+  assert.deepEqual(bd.rows.map((r) => r.total), [50, 105]);
+  t.renderGroup(just);
+  assert.match(t.app.innerHTML, /A wins match 1/);
+  assert.match(t.app.innerHTML, /starts match 2 from 0/);
+  t.state.groups = [just]; t.renderHome();
+  assert.match(t.app.innerHTML, /A won match 1/);
+
+  // A tie for lowest shares the match. No score means one perpetual tally, as before.
+  const tie = { ...grp, games: [g('1', '2026-12-01', 50, 50), g('2', '2026-12-02', 60, 60)] };
+  assert.deepEqual(t.matches(tie).done[0].winners.sort(), ['p1', 'p2']);
+  const endless = { ...grp, target: null };
+  assert.equal(t.matches(endless).done.length, 0);
+  assert.deepEqual(t.board(endless).rows.map((r) => r.total), [70, 105]);
+  t.renderGroup(endless);
+  assert.doesNotMatch(t.app.innerHTML, /match/i);
+
+  // A player added late only counts from the day they joined, within a match too.
+  const late = { ...grp, players: [...grp.players, { id: 'p3', name: 'C', since: '2026-12-04' }], games: grp.games.map((x) => ({ ...x, scores: { ...x.scores, p3: 999 } })) };
+  assert.deepEqual(t.matches(late).done[0].games.map((x) => x.id), ['1', '2', '3'], 'C\'s 999 before joining does not end match 1');
+});

@@ -528,7 +528,7 @@
     return !p.since || game.date >= p.since;
   }
 
-  function standings(group) {
+  function standings(group, games = group.games) {
     const rows = group.players.map((p) => ({
       id: p.id,
       name: p.name,
@@ -537,7 +537,7 @@
     }));
     const byId = Object.fromEntries(rows.map((r) => [r.id, r]));
 
-    for (const game of group.games) {
+    for (const game of games) {
       let min = Infinity;
       for (const p of group.players) {
         if (!playedIn(p, game)) continue;
@@ -557,6 +557,57 @@
     // Lowest cumulative total is in the lead.
     rows.sort((a, b) => a.total - b.total);
     return rows;
+  }
+
+  // With a game-over score, the tally is a run of matches. Each match ends with the
+  // game that takes someone to the score, and the next game starts a fresh one.
+  // Worked out from the games every time, so editing or deleting an old game, or
+  // changing the score, redraws the matches with nothing stored.
+  function matches(group) {
+    const target = group.target > 0 ? group.target : 0;
+    const done = [];
+    let start = 0;
+    if (target) {
+      const totals = {};
+      group.games.forEach((game, i) => {
+        let over = false;
+        for (const p of group.players) {
+          if (!playedIn(p, game)) continue;
+          totals[p.id] = (totals[p.id] || 0) + Number(game.scores[p.id] || 0);
+          if (totals[p.id] >= target) over = true;
+        }
+        if (!over) return;
+        const games = group.games.slice(start, i + 1);
+        const rows = standings(group, games);
+        const best = rows[0].total;
+        done.push({ games, rows, winners: rows.filter((r) => r.total === best).map((r) => r.id) });
+        start = i + 1;
+        for (const k in totals) delete totals[k];
+      });
+    }
+    const games = group.games.slice(start);
+    const matchWins = {};
+    for (const m of done) for (const id of m.winners) matchWins[id] = (matchWins[id] || 0) + 1;
+    return { target, done, current: { games, rows: standings(group, games) }, matchWins };
+  }
+
+  // What the leaderboard shows: the match in play, or the one that just ended until
+  // the next game is added. Without a game-over score, the whole perpetual tally.
+  function board(group) {
+    const m = matches(group);
+    if (!m.target) return { rows: standings(group), games: group.games, ended: null, number: 0, m };
+    const last = m.done[m.done.length - 1];
+    if (!m.current.games.length && last) {
+      return { rows: last.rows, games: last.games, ended: last, number: m.done.length, m };
+    }
+    return { rows: m.current.rows, games: m.current.games, ended: null, number: m.done.length + 1, m };
+  }
+
+  function winnerNames(group, match) {
+    return group.players
+      .filter((p) => match.winners.includes(p.id))
+      .map((p) => p.name)
+      .join(" & ");
   }
 
   function escapeHtml(s) {
@@ -629,12 +680,16 @@
         groups
           .map((g) => {
             const gt = gameType(g.gameType);
-            const st = standings(g);
-            const leader = st[0];
+            const bd = board(g);
+            const leader = bd.rows[0];
             const games = g.games.length;
-            const leadTxt = g.games.length
-              ? `${escapeHtml(leader.name)} leads · ${fmtNum(leader.total)}`
-              : "No games yet";
+            const leadTxt = !g.games.length
+              ? "No games yet"
+              : bd.ended
+              ? `${escapeHtml(winnerNames(g, bd.ended))} won match ${bd.number}`
+              : bd.games.length
+              ? `${escapeHtml(leader.name)} leads${bd.number ? ` match ${bd.number}` : ""} · ${fmtNum(leader.total)}`
+              : `Match ${bd.number} starts next game`;
             const shared = (g.members && g.members.length) || g.isOwner === false;
             return `
               <div class="group-row" role="button" tabindex="0" data-go="#/g/${encodeURIComponent(g.id)}">
@@ -670,44 +725,54 @@
 
   function renderGroup(g) {
     const gt = gameType(g.gameType);
-    const st = standings(g);
+    const bd = board(g);
+    const st = bd.rows;
     const totalGames = g.games.length;
+    const inPlay = bd.games.length > 0;
+    const matchWins = bd.m.matchWins;
+    const anyMatchWon = bd.m.done.length > 0;
 
     const lb = st
       .map((row, i) => {
-        const leader = i === 0 && totalGames > 0;
+        const leader = bd.ended ? bd.ended.winners.includes(row.id) : i === 0 && inPlay;
+        const won = matchWins[row.id] || 0;
         return `
           <div class="lb-row ${leader ? "leader" : ""}">
             <div class="lb-rank">${i + 1}</div>
             <div class="lb-name">${escapeHtml(row.name)} ${
-          leader ? '<span class="crown">👑</span>' : ""
-        }<div class="lb-wins">${row.wins} game${row.wins === 1 ? "" : "s"} won</div></div>
+          leader ? `<span class="crown">${bd.ended ? "🏆" : "👑"}</span>` : ""
+        }<div class="lb-wins">${row.wins} game${row.wins === 1 ? "" : "s"} won${
+          anyMatchWon ? ` · ${won} match${won === 1 ? "" : "es"}` : ""
+        }</div></div>
             <div class="lb-score">${fmtNum(row.total)}</div>
           </div>`;
       })
       .join("");
 
-    // Target progress
+    // Game-over score: progress in the match in play, or who won the one that just ended.
     let targetBlock = "";
-    if (g.target && g.target > 0 && st.length && totalGames > 0) {
-      const winner = st[0]; // lowest total = currently winning
-      const closest = st[st.length - 1]; // highest total = closest to ending the game
-      const pct = Math.min(100, Math.round((closest.total / g.target) * 100));
-      const reached = closest.total >= g.target;
-      targetBlock = `
+    if (bd.m.target && st.length && totalGames > 0) {
+      const closest = st[st.length - 1]; // highest total = closest to ending the match
+      const label = bd.number > 1 || bd.ended ? `Match ${bd.number}` : escapeHtml(gt.label);
+      if (bd.ended) {
+        targetBlock = `
+        <div class="target-bar"><div class="target-fill" style="width:100%"></div></div>
+        <div class="target-note win">🏁 ${escapeHtml(closest.name)} hit ${fmtNum(bd.m.target)}. ${escapeHtml(
+          winnerNames(g, bd.ended)
+        )} ${bd.ended.winners.length > 1 ? "share" : "wins"} match ${bd.number} with the lowest score!</div>
+        <div class="target-note">The next game you add starts match ${bd.number + 1} from 0.</div>`;
+      } else if (inPlay) {
+        const pct = Math.min(100, Math.round((closest.total / bd.m.target) * 100));
+        targetBlock = `
         <div class="target-bar"><div class="target-fill" style="width:${pct}%"></div></div>
-        <div class="target-note ${reached ? "win" : ""}">${
-        reached
-          ? `🏁 ${escapeHtml(closest.name)} hit ${fmtNum(g.target)} — ${escapeHtml(
-              winner.name
-            )} wins with the lowest score!`
-          : `${escapeHtml(gt.label)} ends at ${fmtNum(g.target)} · ${escapeHtml(closest.name)} is ${fmtNum(
-              g.target - closest.total
-            )} away`
-      }</div>`;
+        <div class="target-note">${label} ends at ${fmtNum(bd.m.target)} · ${escapeHtml(closest.name)} is ${fmtNum(
+          bd.m.target - closest.total
+        )} away</div>`;
+      }
     }
 
-    // History (newest first)
+    // History (newest first), with a line under each game that ended a match.
+    const endedBy = new Map(bd.m.done.map((m, i) => [m.games[m.games.length - 1].id, { m, n: i + 1 }]));
     const games = [...g.games].reverse();
     let history;
     if (games.length === 0) {
@@ -731,7 +796,12 @@
               )} <span class="pts">${fmtNum(v)}</span></span>`;
             })
             .join('<span class="sep">·</span>');
-          return `
+          const end = endedBy.get(game.id);
+          return `${
+            end
+              ? `<div class="match-end">🏆 ${escapeHtml(winnerNames(g, end.m))} won match ${end.n}</div>`
+              : ""
+          }
             <div class="game-row" role="button" tabindex="0" aria-label="Edit this game" data-edit-game="${escapeHtml(game.id)}">
               <div class="game-date">${fmtDate(game.date)}<span>${escapeHtml(gameGt.label)}${yearMark(game.date)}</span></div>
               <div class="game-scores">${parts}</div>
@@ -879,7 +949,7 @@
       <div class="field">
         <label>Game-over score (optional)</label>
         <input type="number" data-target placeholder="e.g. 500 — leave blank for endless" inputmode="numeric" />
-        <div class="hint">When anyone reaches this, the game ends and the lowest total wins. Leave blank to keep a perpetual tally.</div>
+        <div class="hint">When anyone reaches this, the lowest total wins the match and the next game starts a new one. Leave blank to keep a perpetual tally.</div>
       </div>
       <div class="actions">
         <button class="btn ghost" data-close-sheet>Cancel</button>
@@ -1215,7 +1285,7 @@
         <input type="number" data-target inputmode="numeric" value="${
           group.target || ""
         }" placeholder="e.g. 500" />
-        <div class="hint">When anyone reaches this, the lowest total wins. Leave blank for an endless tally.</div>
+        <div class="hint">When anyone reaches this, the lowest total wins the match and the next game starts a new one from 0. Changing it redraws past matches. Leave blank for an endless tally.</div>
       </div>
       <div class="actions">
         <button class="btn ghost" data-close-sheet>Cancel</button>

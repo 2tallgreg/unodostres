@@ -33,8 +33,12 @@ user accounts.
   else adds up the cards left in their hand. Totals update automatically (like
   the running sums in Notes).
 - **Optional game-over score** — set a threshold per group (e.g. 500); when
-  anyone reaches it the game ends and the lowest total wins. Leave it blank for
-  an endless tally. Progress bar shows who's closest to ending it.
+  anyone reaches it the lowest total wins the match, and the next game starts a
+  new match from 0. The leaderboard shows the match in play, each player's
+  matches won, and the history marks where each match ended. Matches are worked
+  out from the games, so editing an old game or changing the score redraws them.
+  Leave it blank for an endless tally. Progress bar shows who's closest to
+  ending the match.
 - **Game history** — tap any game to edit or delete it; totals recompute.
 - **Backup & restore** — export/import JSON to keep a backup or move to another
   device.
