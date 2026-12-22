@@ -1,16 +1,21 @@
 // GET  /api/groups  -> { groups: [...] }   (everything this user can see)
-// POST /api/groups  -> sync push: { groups: [...], deletedIds: [...] } -> { groups: [...] }
+// POST /api/groups  -> sync push: { groups: [...], deletedIds: [...] } -> { groups: [...], conflicts: [...] }
+//
+// Each group carries `version`, the server copy it was edited from. An update applies only if the
+// stored group is still at that version; otherwise its id comes back in `conflicts` and the client
+// merges its edits into the newer copy and pushes again, so two people editing one group at once
+// never overwrite each other. A push without `merge: true` (an older cached app) updates as before.
 import { db, ensureSchema } from "./_lib/store.js";
 import { getUser } from "./_lib/auth.js";
 import { readJson, send, errorMessage } from "./_lib/http.js";
-import { normDeletedIds, normGroups, normMembers } from "./_lib/validate.js";
+import { normDeletedIds, normGroups, normMembers, normVersions } from "./_lib/validate.js";
 
 const MAX_OWNED = 200;
 
 // Groups owned by the user OR shared with their email (members is a JSON array).
 async function listFor(sql, user) {
   const rows = await sql`
-    SELECT data, owner_email FROM groups
+    SELECT data, owner_email, updated_at::text AS version FROM groups
     WHERE owner_email = ${user}
        OR EXISTS (
          SELECT 1 FROM jsonb_array_elements_text(coalesce(data->'members', '[]'::jsonb)) AS m
@@ -21,6 +26,7 @@ async function listFor(sql, user) {
     members: Array.isArray(r.data.members) ? r.data.members : [],
     ownerEmail: r.owner_email,
     isOwner: r.owner_email === user,
+    version: r.version,
   }));
 }
 
@@ -39,6 +45,10 @@ export default async function handler(req, res) {
       const body = await readJson(req, { maxBytes: 300000 });
       const groups = normGroups(body.groups);
       const deletedIds = normDeletedIds(body.deletedIds);
+      // Only an app that knows how to merge asks for version checks; a tab still running the older
+      // app would otherwise have its conflicting saves skipped without noticing.
+      const versions = body.merge === true ? normVersions(body.groups) : new Map();
+      const conflicts = [];
 
       // Only an owner may delete a group outright.
       if (deletedIds.length) {
@@ -50,7 +60,7 @@ export default async function handler(req, res) {
       let room = Math.max(0, MAX_OWNED - owned);
 
       for (const g of groups) {
-        const existing = await sql`SELECT owner_email, data FROM groups WHERE id = ${g.id}`;
+        const existing = await sql`SELECT owner_email, data, updated_at::text AS version FROM groups WHERE id = ${g.id}`;
 
         if (!existing.length) {
           // New group — the creator becomes the owner.
@@ -76,11 +86,30 @@ export default async function handler(req, res) {
         delete data.ownerEmail;
         delete data.isOwner;
         data.members = isOwner ? normMembers(g.members) : normMembers(stored.members);
-        await sql`UPDATE groups SET data = ${JSON.stringify(data)}::jsonb, updated_at = now()
-                  WHERE id = ${g.id}`;
+        const json = JSON.stringify(data);
+        const base = versions.get(g.id);
+        if (base && base !== existing[0].version) {
+          conflicts.push(g.id); // someone saved this group since this device last saw it
+          continue;
+        }
+        // Unchanged groups are left alone, so their version only moves when their content does.
+        const updated = base
+          ? await sql`UPDATE groups SET data = ${json}::jsonb, updated_at = now()
+                      WHERE id = ${g.id} AND updated_at = ${base}::timestamptz
+                        AND data IS DISTINCT FROM ${json}::jsonb
+                      RETURNING id`
+          : await sql`UPDATE groups SET data = ${json}::jsonb, updated_at = now()
+                      WHERE id = ${g.id} AND data IS DISTINCT FROM ${json}::jsonb
+                      RETURNING id`;
+        if (base && !updated.length) {
+          // Nothing written: either the content was already the same, or another save landed
+          // between the read above and this write.
+          const [now] = await sql`SELECT updated_at::text AS version FROM groups WHERE id = ${g.id}`;
+          if (now && now.version !== base) conflicts.push(g.id);
+        }
       }
 
-      return send(res, 200, { groups: await listFor(sql, user) });
+      return send(res, 200, { groups: await listFor(sql, user), conflicts });
     }
 
     return send(res, 405, { error: "Method not allowed" });
