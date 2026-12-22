@@ -85,3 +85,11 @@ test("reads back only well-formed server versions", () => {
   ]);
   assert.deepEqual([...versions], [["g1", "2026-12-22 17:54:12.123456+00"]]);
 });
+
+test("keeps the day a late player joined, and nothing malformed", () => {
+  const group = normGroup({
+    id: "g1",
+    players: [{ id: "p1", name: "Ana" }, { id: "p2", name: "Bo", since: "2026-12-22" }, { id: "p3", name: "Cy", since: "soon" }],
+  });
+  assert.deepEqual(group.players, [{ id: "p1", name: "Ana" }, { id: "p2", name: "Bo", since: "2026-12-22" }, { id: "p3", name: "Cy" }]);
+});
