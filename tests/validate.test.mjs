@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { normGroup, normGroups, normVersions } from "../api/_lib/validate.js";
+import { keepSitOuts, normGroup, normGroups, normVersions } from "../api/_lib/validate.js";
 
 test("normalizes legacy Uno groups without changing existing scores", () => {
   const group = normGroup({
@@ -108,4 +108,66 @@ test("keeps when a game was added and when a late player joined, and orders same
   assert.equal("sinceAt" in group.players[2], false, "no join time without a join day");
   assert.deepEqual(group.games.map((g) => g.id), ["c", "a", "b"]);
   assert.equal("at" in group.games[0], false);
+});
+
+test("keeps a sat-out player's null score, and still fills a missing score with 0", () => {
+  const group = normGroup({
+    id: "g",
+    players: [
+      { id: "a", name: "A" },
+      { id: "b", name: "B" },
+      { id: "c", name: "C" },
+    ],
+    games: [
+      { id: "1", date: "2026-12-01", scores: { a: 0, b: 30, c: null } },
+      { id: "2", date: "2026-12-02", scores: { a: 5, b: 0 } },
+      { id: "3", date: "2026-12-03", scores: { a: "7", b: undefined, c: "" } },
+    ],
+  });
+  assert.deepEqual(group.games[0].scores, { a: 0, b: 30, c: null });
+  assert.deepEqual(group.games[1].scores, { a: 5, b: 0, c: 0 }, "a missing score is 0, as before");
+  assert.deepEqual(group.games[2].scores, { a: 7, b: 0, c: 0 }, "only an explicit null means sat out");
+  // Stored as JSON, read back, and normalized again: unchanged.
+  assert.deepEqual(normGroup(JSON.parse(JSON.stringify(group))), group);
+});
+
+test("a save from an app that predates sitting out can't turn a sat-out mark into a 0", () => {
+  const players = [
+    { id: "a", name: "A" },
+    { id: "b", name: "B" },
+    { id: "c", name: "C" },
+  ];
+  const stored = normGroup({
+    id: "g",
+    players,
+    games: [
+      { id: "1", date: "2026-12-01", scores: { a: 0, b: 30, c: null } },
+      { id: "2", date: "2026-12-02", scores: { a: 5, b: null, c: null } },
+      { id: "3", date: "2026-12-03", scores: { a: 4, b: 9, c: 2 } },
+    ],
+  });
+  // The old app read every null as 0 and saved the whole group back after a rename. It also
+  // typed a real score for C in game 2, added game 4, and dropped game 3.
+  const incoming = normGroup({
+    id: "g",
+    name: "Renamed",
+    players,
+    games: [
+      { id: "1", date: "2026-12-01", scores: { a: 0, b: 30, c: 0 } },
+      { id: "2", date: "2026-12-02", scores: { a: 5, b: 0, c: 12 } },
+      { id: "4", date: "2026-12-04", scores: { a: 0, b: 0, c: 3 } },
+    ],
+  });
+  const kept = keepSitOuts(incoming, stored);
+  assert.equal(kept.name, "Renamed");
+  assert.deepEqual(kept.games.map((g) => g.scores), [
+    { a: 0, b: 30, c: null },
+    { a: 5, b: null, c: 12 },
+    { a: 0, b: 0, c: 3 },
+  ]);
+  assert.deepEqual(incoming.games[0].scores, { a: 0, b: 30, c: 0 }, "the pushed group isn't changed in place");
+  // Nothing sat out on the server: the push goes through untouched.
+  const plain = normGroup({ id: "g", players, games: [{ id: "1", date: "2026-12-01", scores: { a: 0, b: 1, c: 2 } }] });
+  assert.equal(keepSitOuts(incoming, plain), incoming);
+  assert.equal(keepSitOuts(incoming, {}), incoming);
 });
