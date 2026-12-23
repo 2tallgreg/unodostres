@@ -1,7 +1,7 @@
 // Drives app.js's sync code in a bare VM with a fake DOM and an in-memory server.
 const fs = require('fs'), vm = require('vm'), assert = require('assert'), path = require('path'), test = require('node:test');
 const src = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8').replace(/\n  boot\(\);\n\}\)\(\);\s*$/, `
-  globalThis.__t = { get state(){return state}, set state(v){state=v}, save, pushNow, pull, get pending(){return pending}, loadAccountData, matches, board, renderGroup, renderHome, normalizeGroup, mergeGroup, get app(){return app}, get online(){return online}, authErrorMessage, leaderIds, rankOf, gameLabel, mergeImport, withTyped, removedWithGames, MAX_PLAYERS, standings, gameSheet };
+  globalThis.__t = { get state(){return state}, set state(v){state=v}, save, pushNow, pull, get pending(){return pending}, loadAccountData, matches, board, renderGroup, renderHome, normalizeGroup, mergeGroup, get app(){return app}, get online(){return online}, authErrorMessage, leaderIds, rankOf, gameLabel, mergeImport, withTyped, removedWithGames, MAX_PLAYERS, submitAuth, standings, gameSheet };
   boot();
 })();`);
 if (!src.includes('__t')) throw new Error('inject failed');
@@ -274,6 +274,44 @@ test('a new person: plain sign-in errors, ties, readable history rows, imports t
   const withNew = { ...grp, players: [...grp.players, { id: 'p4', name: 'D', since: '2026-12-23', sinceAt: Date.now() + 1000 }] };
   assert.deepEqual(t.removedWithGames(withNew, withNew.players.filter((p) => p.id !== 'p3')).map((p) => p.id), ['p3']);
   assert.deepEqual(t.removedWithGames(withNew, withNew.players.filter((p) => p.id !== 'p4')), []);
+});
+
+test('a browser that drops the sign-in cookie hears why, also with unsynced edits; one sign-in at a time', async () => {
+  const env = makeEnv(); const t = await boot(env);
+  // An edit not yet synced: the post-login load goes through pushNow, which handles a 401 itself.
+  t.state.groups = [group([game('x')])]; t.save(t.state);
+  assert.equal(t.pending, true);
+  let logins = 0, releaseLogin;
+  const loginGate = new Promise((r) => { releaseLogin = r; });
+  env.ctx.fetch = async (path) => {
+    if (path === '/api/auth/login') { logins++; await loginGate; return { ok: true, status: 200, json: async () => ({ email: 'a@b.co' }) }; }
+    return { ok: false, status: 401, json: async () => ({ error: 'Not signed in' }) };
+  };
+  const field = (value) => ({ value, focus() {} });
+  t.app.querySelector = (sel) => (sel === '[data-email]' ? field('a@b.co') : sel === '[data-password]' ? field('secret-pass') : null);
+  const first = t.submitAuth();
+  await tick();
+  await t.submitAuth(); // Enter again while the first is still out: ignored
+  releaseLogin();
+  await first;
+  assert.equal(logins, 1, 'only one sign-in sent');
+  assert.match(t.app.innerHTML, /didn&#39;t keep the sign-in/);
+  assert.doesNotMatch(t.app.innerHTML, /session expired/);
+  // Still busy through the post-login load: a second press during it sends nothing.
+  let releaseLoad;
+  const loadGate = new Promise((r) => { releaseLoad = r; });
+  env.ctx.fetch = async (path) => {
+    if (path === '/api/auth/login') { logins++; return { ok: true, status: 200, json: async () => ({ email: 'a@b.co' }) }; }
+    await loadGate;
+    return { ok: false, status: 401, json: async () => ({ error: 'Not signed in' }) };
+  };
+  const again = t.submitAuth();
+  for (let i = 0; i < 5; i++) await tick();
+  await t.submitAuth();
+  releaseLoad();
+  await again;
+  assert.equal(logins, 2, 'no extra sign-in while the account was loading');
+  assert.match(t.app.innerHTML, /didn&#39;t keep the sign-in/);
 });
 
 test('opening the app with no connection shows the offline banner', async () => {
