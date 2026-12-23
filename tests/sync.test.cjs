@@ -1,7 +1,7 @@
 // Drives app.js's sync code in a bare VM with a fake DOM and an in-memory server.
 const fs = require('fs'), vm = require('vm'), assert = require('assert'), path = require('path'), test = require('node:test');
 const src = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8').replace(/\n  boot\(\);\n\}\)\(\);\s*$/, `
-  globalThis.__t = { get state(){return state}, set state(v){state=v}, save, pushNow, pull, get pending(){return pending}, loadAccountData, matches, board, renderGroup, renderHome, normalizeGroup, mergeGroup, get app(){return app}, get online(){return online}, authErrorMessage, leaderIds, rankOf, gameLabel, mergeImport, withTyped, removedWithGames, MAX_PLAYERS, submitAuth, standings, gameSheet };
+  globalThis.__t = { get state(){return state}, set state(v){state=v}, save, pushNow, pull, get pending(){return pending}, loadAccountData, matches, board, renderGroup, renderHome, normalizeGroup, mergeGroup, get app(){return app}, get online(){return online}, authErrorMessage, leaderIds, rankOf, gameLabel, mergeImport, withTyped, removedWithGames, MAX_PLAYERS, submitAuth, standings, gameSheet, removalNote, cssStr };
   boot();
 })();`);
 if (!src.includes('__t')) throw new Error('inject failed');
@@ -329,8 +329,8 @@ test('opening the app with no connection shows the offline banner', async () => 
 });
 
 // Sitting out a game: the player has a null score for it, which counts for nothing anywhere.
-// The review's repro: with nobody sitting out, a late joiner and a backdated game score exactly as
-// on main. A and B play g1; J is added; g2 is played; then g0 is added for an earlier date. J
+// The review's repro: with nobody sitting out, a late joiner and a backdated game score as on
+// main. A and B play g1; J is added; g2 is played; then g0 is added for an earlier date. J
 // played g0 and g2 only, and leads with 5, as on main (an earlier draft of sitting out took the
 // lead from J for having played fewer games).
 test('with nobody sitting out, a late joiner and a backdated game score as they did before', async () => {
@@ -388,11 +388,12 @@ test('a player who sat out a game is charged its highest score, and is never its
   // History shows "sat out", with no winner highlight, and so does the screen-reader label.
   // The board says in one line how sitting out scores.
   t.state.groups = [grp]; t.renderGroup(grp);
-  assert.match(t.app.innerHTML, /<span class="sat-out">C <span class="pts">sat out<\/span><\/span>/);
+  assert.match(t.app.innerHTML, /<span class="sat-out">C <span class="pts">sat out \(30\)<\/span><\/span>/, 'the charge shows next to the mark');
   assert.doesNotMatch(t.app.innerHTML, /class="winner">C /);
-  assert.match(t.gameLabel(grp, grp.games[0]), /: A 0, B 30, C sat out$/);
-  assert.match(t.app.innerHTML, /0 games won · sat out 1</);
-  assert.match(t.app.innerHTML, /Sitting out a game scores that game's highest\./);
+  assert.match(t.gameLabel(grp, grp.games[0]), /: A 0, B 30, C sat out, charged 30$/);
+  // Games won is all-time; the sit-out count has its own line.
+  assert.match(t.app.innerHTML, /0 games won<\/div><div class="lb-wins lb-sat">Sat out 1 game<\/div>/);
+  assert.match(t.app.innerHTML, /Anyone who sits out gets that game's highest score\./);
   assert.match(t.app.innerHTML, /<div class="lb-score">80<\/div>/);
   t.renderHome();
   assert.match(t.app.innerHTML, /A leads · 25/);
@@ -445,6 +446,59 @@ test('ties count the charge: a player who sat out can share the lead and the ran
   assert.deepEqual(m.done[0].rows.map((_, i) => t.rankOf(m.done[0].rows, i)), [1, 1, 3]);
 });
 
+// One change from main even with nobody sitting out: main's matches() added a roster player's
+// score for a game they weren't in the group for (playedIn false), while the totals left it out.
+// Now the match totals leave it out too. The reviewer's repro: J joined on 12-10; game x, dated
+// 12-05 but added on 12-11, counts for J; game y, dated 12-06 with no time added, doesn't. Main
+// gave J 3 + 25 = 28 of 20 and ended match 1 ("A hit 20. B wins"); here J has 3 and the match
+// goes on.
+test('a game from before a player joined no longer counts toward their match total', async () => {
+  const env = makeEnv(); const t = await boot(env);
+  const sinceAt = Date.parse('2026-12-10T18:00:00Z');
+  const grp = t.normalizeGroup({ id: 'g', name: 'G', target: 20, members: [],
+    players: [{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }, { id: 'j', name: 'J', since: '2026-12-10', sinceAt }],
+    games: [
+      { id: 'x', date: '2026-12-05', gameType: 'uno', at: Date.parse('2026-12-11T12:00:00Z'), scores: { a: 1, b: 2, j: 3 } },
+      { id: 'y', date: '2026-12-06', gameType: 'uno', scores: { a: 4, b: 0, j: 25 } },
+    ] });
+  const m = t.matches(grp);
+  assert.equal(m.done.length, 0, 'the match is still in play');
+  assert.deepEqual(m.current.rows.map((r) => [r.id, r.total]), [['b', 2], ['j', 3], ['a', 5]]);
+  assert.deepEqual(t.standings(grp).map((r) => [r.id, r.total]), [['b', 2], ['j', 3], ['a', 5]], 'the same as the all-time tally');
+  t.state.groups = [grp]; t.renderGroup(grp);
+  assert.doesNotMatch(t.app.innerHTML, /hit 20|wins match/);
+  assert.match(t.app.innerHTML, /Match 1 ends at 20/);
+});
+
+// The game-over line names the player over the score. When that player sat out the game that
+// ended the match, it was the charge that took them there, and the line says so.
+test('a player id is escaped before it goes into a selector', async () => {
+  const env = makeEnv(); const t = await boot(env);
+  // The test VM has no CSS.escape, so this is the fallback: quotes and backslashes escaped.
+  assert.equal(t.cssStr('p1'), 'p1');
+  assert.equal(t.cssStr('a"b\\c'), 'a\\"b\\\\c');
+});
+
+test('the game-over line says when a sat-out game took the player over the score', async () => {
+  const env = makeEnv(); const t = await boot(env);
+  const players = [{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }, { id: 'c', name: 'C' }];
+  const g = (id, date, scores) => ({ id, date, gameType: 'uno', scores });
+  const grp = t.normalizeGroup({ id: 'g', name: 'G', target: 20, members: [], players, games: [
+    g('1', '2026-12-01', { a: 0, b: 0, c: 18 }),
+    g('2', '2026-12-02', { a: 5, b: 0, c: null }),
+  ] });
+  const bd = t.board(grp);
+  assert.ok(bd.ended);
+  assert.deepEqual(bd.rows.map((r) => [r.id, r.total]), [['b', 0], ['a', 5], ['c', 23]]);
+  t.state.groups = [grp]; t.renderGroup(grp);
+  assert.match(t.app.innerHTML, /🏁 C passed 20 with a sat-out game\. B wins match 1 with the lowest score!/);
+  assert.doesNotMatch(t.app.innerHTML, /C hit 20/);
+  // C sat out an earlier game but played the one that ended it: "hit", as before.
+  const played = t.normalizeGroup({ ...grp, games: [g('1', '2026-12-01', { a: 0, b: 0, c: null }), g('2', '2026-12-02', { a: 5, b: 0, c: 25 })] });
+  t.state.groups = [played]; t.renderGroup(played);
+  assert.match(t.app.innerHTML, /🏁 C hit 20\. B wins match 1/);
+});
+
 test('in a match, the charge counts toward the totals and the game-over score', async () => {
   const env = makeEnv(); const t = await boot(env);
   const players = [{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }, { id: 'c', name: 'C' }];
@@ -466,7 +520,9 @@ test('in a match, the charge counts toward the totals and the game-over score', 
   assert.match(t.app.innerHTML, /A wins match 1 with the lowest score!/);
   assert.equal((t.app.innerHTML.match(/class="crown"/g) || []).length, 1);
   assert.match(t.app.innerHTML, /<div class="lb-row leader">[\s\S]*?A <span class="crown">🏆/);
-  assert.match(t.app.innerHTML, /Sitting out a game scores that game's highest\./);
+  assert.match(t.app.innerHTML, /Anyone who sits out gets that game's highest score\./);
+  // C, highest at 113, got there by sitting out game 2, so the line says so.
+  assert.match(t.app.innerHTML, /🏁 C passed 100 with a sat-out game\. A wins match 1/);
   t.renderHome();
   assert.match(t.app.innerHTML, /A won match 1/);
 
@@ -491,7 +547,7 @@ test('in a match, the charge counts toward the totals and the game-over score', 
   assert.deepEqual(bd.rows.map((r) => [r.id, r.total]), [['a', 15], ['b', 40], ['c', 70]]);
   t.state.groups = [live]; t.renderGroup(live);
   assert.match(t.app.innerHTML, /C is 30 away/);
-  assert.match(t.app.innerHTML, /sat out 1 this match/);
+  assert.match(t.app.innerHTML, /Sat out 1 game this match/);
   t.renderHome();
   assert.match(t.app.innerHTML, /A leads match 1 · 15/);
 
@@ -541,6 +597,12 @@ test('removing a player: a removed sitter leaves the others as they were, and a 
   assert.deepEqual(t.standings(bOutNoC).map((r) => [r.id, r.total, r.wins]), [['a', 5, 1], ['b', 50, 0]]);
   // And in a match, too.
   assert.deepEqual(t.matches(t.normalizeGroup({ ...bOutNoC, target: 40 })).done[0].winners, ['a']);
+  // The confirm says so when it applies, and not otherwise.
+  const keepTwo = players.slice(0, 2);
+  assert.match(t.removalNote(bOut, [players[2]], keepTwo), /anyone who sat out a game they played is still charged that game's highest score, theirs included\. Adding the same name back later starts from 0\.$/);
+  const nobodyOut = t.normalizeGroup({ ...grp, games: [games[1]] });
+  assert.equal(t.removalNote(nobodyOut, [players[2]], keepTwo),
+    'Their scores come off the leaderboard and the history, and past games and matches are worked out again without them. Adding the same name back later starts from 0.');
 });
 
 test('a sat-out mark survives sync, a two-device merge and a backup', async () => {

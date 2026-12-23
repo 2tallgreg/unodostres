@@ -30,7 +30,7 @@ user accounts.
 - **Perpetual leaderboard** — cumulative totals per person, with games-won
   counts and a 👑 for whoever's ahead. **Lowest score wins** (Uno scoring).
 - **Add a game in seconds** — the round winner goes out with **0**; everyone
-  else adds up the cards left in their hand. Totals update automatically (like
+  else who played adds up the cards left in their hand. Totals update automatically (like
   the running sums in Notes).
 - **Optional game-over score** — set a threshold per group (e.g. 500); when
   anyone reaches it the lowest total wins the match, and the next game starts a
@@ -41,13 +41,17 @@ user accounts.
   Leave it blank for an endless tally. Progress bar shows who's closest to
   ending the match.
 - **Sitting out** — in the Add/Edit game sheet, tap **Sat out** for anyone who
-  skipped that game. Sitting out scores that game's highest: the player is
-  charged the highest score of anyone who played it, so skipping a hand never
-  buys a lower total. The charge counts everywhere a total does (the tally,
-  match totals and the game-over score), but a sat-out game is never a win and
-  doesn't count toward games won. The board shows how many games each player
-  sat out. A game needs at least 2 players who played. Groups where nobody
-  sat out score exactly as before.
+  skipped that game. Anyone who sits out gets that game's highest score: the
+  player is charged the highest score of anyone who played it, so skipping a
+  hand never buys a lower total. The charge counts everywhere a total does (the
+  tally, match totals and the game-over score), but a sat-out game is never a
+  win and doesn't count toward games won. The history shows the charge next to
+  the mark, and the board shows how many games each player sat out. A game
+  needs at least 2 players who played. A removed player's scores stay with each
+  game, so they still set the charge for anyone who sat that game out. Groups
+  where nobody sat out score as before, with one fix: a match total no longer
+  counts a game from before a player joined the group, just as the all-time
+  tally never did.
 - **Game history** — tap any game to edit or delete it; totals recompute.
 - **Backup & restore** — export/import JSON to keep a backup or move to another
   device.

@@ -27,7 +27,7 @@
       summary: "Lowest score wins",
       scoreLabel: "Points this game",
       hint:
-        "The round winner goes out with 0; everyone else adds up the cards left in their hand. Lowest total wins.",
+        "The round winner goes out with 0; everyone else who played adds up the cards left in their hand. Lowest total wins.",
     },
     dos: {
       id: "dos",
@@ -37,7 +37,7 @@
       summary: "Lowest score wins",
       scoreLabel: "Points this Dos game",
       hint:
-        "Enter 0 for the player who went out; everyone else enters their remaining-card penalty points. Lowest total wins.",
+        "Enter 0 for the player who went out; everyone else who played enters their remaining-card penalty points. Lowest total wins.",
     },
     tres: {
       id: "tres",
@@ -47,7 +47,7 @@
       summary: "Lowest score wins",
       scoreLabel: "Points this Tres game",
       hint:
-        "Enter 0 for the player who went out; everyone else enters their remaining-card penalty points. Lowest total wins.",
+        "Enter 0 for the player who went out; everyone else who played enters their remaining-card penalty points. Lowest total wins.",
     },
   };
   const GAME_TYPE_IDS = Object.keys(GAME_TYPES);
@@ -741,7 +741,9 @@
   function gameLabel(group, game) {
     const scores = group.players
       .filter((p) => playedIn(p, game))
-      .map((p) => (satOut(p, game) ? `${p.name} sat out` : `${p.name} ${fmtNum(scoreOf(p, game))}`))
+      .map((p) =>
+        satOut(p, game) ? `${p.name} sat out, charged ${fmtNum(chargeOf(group, game))}` : `${p.name} ${fmtNum(scoreOf(p, game))}`
+      )
       .join(", ");
     return `Edit game from ${fmtDate(game.date)}${yearMark(game.date)}: ${scores}`;
   }
@@ -897,7 +899,15 @@
           leader ? `<span class="crown">${bd.ended ? "🏆" : "👑"}</span>` : ""
         }<div class="lb-wins">${gameWins[row.id]} game${gameWins[row.id] === 1 ? "" : "s"} won${
           anyMatchWon ? ` · ${won} match${won === 1 ? "" : "es"}` : ""
-        }${row.sat ? ` · sat out ${row.sat}${bd.m.target ? " this match" : ""}` : ""}</div></div>
+        }</div>${
+          // Games and matches won are all-time counts; sitting out is counted on its own line,
+          // for the match on the board when there is a game-over score.
+          row.sat
+            ? `<div class="lb-wins lb-sat">Sat out ${row.sat} game${row.sat === 1 ? "" : "s"}${
+                bd.m.target ? " this match" : ""
+              }</div>`
+            : ""
+        }</div>
             <div class="lb-score">${fmtNum(row.total)}</div>
           </div>`;
       })
@@ -909,9 +919,16 @@
       const closest = st[st.length - 1]; // highest total = closest to ending the match
       const waiting = bd.m.current.waiting;
       if (bd.ended) {
+        // When the player over the score sat out the game that ended the match, it was the
+        // charge for sitting out that took them there, so say that rather than "hit".
+        const lastGame = bd.ended.games[bd.ended.games.length - 1];
+        const closestPlayer = g.players.find((p) => p.id === closest.id);
+        const bySitting = !!closestPlayer && !!lastGame && satOut(closestPlayer, lastGame);
         targetBlock = `
         <div class="target-bar"><div class="target-fill" style="width:100%"></div></div>
-        <div class="target-note win">🏁 ${escapeHtml(closest.name)} hit ${fmtNum(bd.m.target)}. ${escapeHtml(
+        <div class="target-note win">🏁 ${escapeHtml(closest.name)} ${
+          bySitting ? `passed ${fmtNum(bd.m.target)} with a sat-out game` : `hit ${fmtNum(bd.m.target)}`
+        }. ${escapeHtml(
           winnerNames(g, bd.ended)
         )} ${bd.ended.winners.length > 1 ? "share" : "wins"} match ${bd.number} with the lowest score!</div>
         <div class="target-note">The next game you add starts match ${bd.number + 1} from 0.</div>`;
@@ -934,7 +951,7 @@
     // When anyone on the board sat a game out, one line says how that scored.
     const satNote = st.some((r) => r.sat)
       ? `
-        <div class="target-note sat-note">Sitting out a game scores that game's highest.</div>`
+        <div class="target-note sat-note">Anyone who sits out gets that game's highest score.</div>`
       : "";
 
     // History (newest first), with a line under each game that ended a match.
@@ -955,7 +972,9 @@
             .filter((p) => playedIn(p, game))
             .map((p) => {
               if (satOut(p, game)) {
-                return `<span class="sat-out">${escapeHtml(p.name)} <span class="pts">sat out</span></span>`;
+                return `<span class="sat-out">${escapeHtml(p.name)} <span class="pts">sat out (${fmtNum(
+                  chargeOf(g, game)
+                )})</span></span>`;
               }
               const v = scoreOf(p, game);
               const win = v === min;
@@ -1254,6 +1273,13 @@
 
   /* ---------------- Sheets: Add / Edit game ---------------- */
 
+  // A value made safe to put inside a quoted attribute selector. CSS.escape where the browser has
+  // it; otherwise quotes and backslashes are escaped by hand.
+  function cssStr(v) {
+    if (typeof CSS !== "undefined" && CSS && typeof CSS.escape === "function") return CSS.escape(String(v));
+    return String(v).replace(/["\\]/g, "\\$&");
+  }
+
   function gameSheet(group, existing) {
     const isEdit = !!existing;
     const currentType = gameType((existing && existing.gameType) || group.gameType);
@@ -1295,7 +1321,7 @@
           noBoxes
             ? `<div class="hint" data-no-boxes>Everyone in this game has since been removed from the group. Its scores stay as they were; you can still change the date or delete it.</div>`
             : `<div class="card pad-0" style="margin:0">${rows}</div>
-        <div class="hint">${escapeHtml(currentType.hint)} Tap “Sat out” for anyone who skipped this game. Sitting out scores that game's highest.</div>
+        <div class="hint">${escapeHtml(currentType.hint)} Tap “Sat out” for anyone who skipped this game. Anyone who sits out gets that game's highest score.</div>
         <div class="sheet-error" role="status" aria-live="polite" data-need-two></div>`
         }
       </div>
@@ -1307,7 +1333,7 @@
     `,
       (sheet) => {
         const isOut = (pid) => {
-          const b = sheet.querySelector(`[data-sit-out="${pid}"]`);
+          const b = sheet.querySelector(`[data-sit-out="${cssStr(pid)}"]`);
           return !!b && b.getAttribute("aria-pressed") === "true";
         };
         // Scores kept for players since removed from the group still count as players in an old game.
@@ -1334,9 +1360,9 @@
             const pid = btn.dataset.sitOut;
             const out = !isOut(pid);
             btn.setAttribute("aria-pressed", String(out));
-            const row = sheet.querySelector(`[data-row="${pid}"]`);
+            const row = sheet.querySelector(`[data-row="${cssStr(pid)}"]`);
             if (row) row.classList.toggle("is-out", out);
-            const inp = sheet.querySelector(`[data-score="${pid}"]`);
+            const inp = sheet.querySelector(`[data-score="${cssStr(pid)}"]`);
             if (inp) {
               if (out) inp.value = "";
               inp.disabled = out;
@@ -1644,6 +1670,22 @@
     );
   }
 
+  // What the "Remove X?" confirm says. A removed player's scores stay with each game, so in a game
+  // someone else sat out they still set that game's highest score, and with it the charge.
+  function removalNote(group, gone, roster) {
+    const them = gone.length > 1 ? "them" : "the same name";
+    const setsCharge = group.games.some(
+      (game) =>
+        gone.some((p) => game.scores && game.scores[p.id] != null && playedIn(p, game)) &&
+        roster.some((p) => satOut(p, game))
+    );
+    return `Their scores come off the leaderboard and the history, and past games and matches are worked out again without them.${
+      setsCharge
+        ? ` Their scores stay with each game, though, so anyone who sat out a game they played is still charged that game's highest score, theirs included.`
+        : ""
+    } Adding ${them} back later starts from 0.`;
+  }
+
   // draft: the edit so far, when coming back from the "Remove X?" confirm.
   function editGroupSheet(group, draft) {
     // Work on a draft copy of players so cancel is clean.
@@ -1751,9 +1793,7 @@
           if (!gone.length) return apply();
           confirmSheet(
             `Remove ${gone.map((p) => p.name).join(" & ")}?`,
-            `Their scores come off the leaderboard and the history, and past games and matches are worked out again without them. Adding ${
-              gone.length > 1 ? "them" : "the same name"
-            } back later starts from 0.`,
+            removalNote(group, gone, roster),
             apply,
             "Remove",
             // Cancel goes back to this edit as it was, renames, name and added players included.
