@@ -19,16 +19,18 @@ function score(value) {
   return Number.isFinite(n) && n > 0 ? Math.min(n, 999999) : 0;
 }
 
+// A null score marks a player who sat that game out, and is kept as null. A missing score is
+// still filled in as 0, as it always has been.
 function normScores(rawScores, players) {
   const out = {};
   if (rawScores && typeof rawScores === "object") {
     for (const [rawId, rawValue] of Object.entries(rawScores)) {
       const key = id(rawId);
-      if (key) out[key] = score(rawValue);
+      if (key) out[key] = rawValue === null ? null : score(rawValue);
     }
   }
   for (const p of players) {
-    if (out[p.id] == null) out[p.id] = 0;
+    if (!Object.prototype.hasOwnProperty.call(out, p.id)) out[p.id] = 0;
   }
   return out;
 }

@@ -603,3 +603,34 @@ input[type="number"] { font-variant-numeric: tabular-nums; }
 .sheet:focus { outline: none; }
 /* Rows and menu items that act as buttons show where keyboard focus is. */
 [role="button"]:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+
+/* ---------- Sitting out a game ---------- */
+/* A labelled on/off button beside each score, with a 44px tap. */
+.sit-out-btn {
+  appearance: none;
+  flex: 0 0 auto;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 650;
+  cursor: pointer;
+}
+.sit-out-btn[aria-pressed="true"] {
+  background: var(--surface-3);
+  border-color: var(--muted);
+  color: var(--text);
+}
+/* The tick is decoration: the pressed state is announced from aria-pressed. */
+.sit-out-btn[aria-pressed="true"]::before { content: "✓ "; content: "✓ " / ""; }
+.score-input-row.is-out .pname { color: var(--muted); }
+.score-input-row input[type="number"]:disabled { opacity: 0.4; }
+.sheet-error { color: var(--red); font-size: 14px; font-weight: 600; margin: 6px 2px 0; }
+.sheet-error:empty { display: none; }
+.game-scores .sat-out { color: var(--muted); }
+.game-scores .sat-out .pts { font-style: italic; }

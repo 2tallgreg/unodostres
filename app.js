@@ -81,16 +81,18 @@
     return Number.isFinite(n) && n > 0 ? Math.min(n, 999999) : 0;
   }
 
+  // A null score is a player who sat that game out, and stays null. A missing score still reads
+  // as 0, as it always has (older saves, and players added to the group after the game).
   function normalizeScores(rawScores, players) {
     const scores = {};
     if (rawScores && typeof rawScores === "object") {
       for (const [rawId, rawValue] of Object.entries(rawScores)) {
         const id = cleanText(rawId, "", 120);
-        if (/^[a-z0-9_.:-]+$/i.test(id)) scores[id] = normalizeScore(rawValue);
+        if (/^[a-z0-9_.:-]+$/i.test(id)) scores[id] = rawValue === null ? null : normalizeScore(rawValue);
       }
     }
     for (const p of players) {
-      if (scores[p.id] == null) scores[p.id] = 0;
+      if (!Object.prototype.hasOwnProperty.call(scores, p.id)) scores[p.id] = 0;
     }
     return scores;
   }
@@ -569,29 +571,49 @@
     return game.date >= p.since;
   }
 
+  // A player marked as sitting a game out has a null score for it: in the group then, but not
+  // playing that game.
+  function satOut(p, game) {
+    return playedIn(p, game) && !!game.scores && game.scores[p.id] === null;
+  }
+
+  // A player's points in a game, or null if they didn't play it (added to the group later, or
+  // sat it out). Every total, win, tie and match reads scores through this.
+  function scoreOf(p, game) {
+    if (!playedIn(p, game) || satOut(p, game)) return null;
+    return Number((game.scores && game.scores[p.id]) || 0);
+  }
+
+  // The players who played a game, as opposed to everyone in the group.
+  function playersIn(players, game) {
+    return players.filter((p) => scoreOf(p, game) !== null);
+  }
+
   function standings(group, games = group.games) {
     const rows = group.players.map((p) => ({
       id: p.id,
       name: p.name,
       total: 0,
       wins: 0,
+      played: 0,
+      sat: 0,
     }));
     const byId = Object.fromEntries(rows.map((r) => [r.id, r]));
 
     for (const game of games) {
       let min = Infinity;
       for (const p of group.players) {
-        if (!playedIn(p, game)) continue;
-        const v = Number(game.scores[p.id] || 0);
-        if (byId[p.id]) byId[p.id].total += v;
+        if (satOut(p, game)) byId[p.id].sat += 1;
+        const v = scoreOf(p, game);
+        if (v === null) continue;
+        byId[p.id].total += v;
+        byId[p.id].played += 1;
         if (v < min) min = v;
       }
       // Uno scoring: the round winner goes out with 0 — the LOWEST score wins.
       if (min < Infinity) {
         for (const p of group.players) {
-          if (playedIn(p, game) && Number(game.scores[p.id] || 0) === min && byId[p.id]) {
-            byId[p.id].wins += 1;
-          }
+          if (scoreOf(p, game) === min) byId[p.id].wins += 1;
         }
       }
     }
@@ -610,9 +632,12 @@
     const target = group.target > 0 ? group.target : 0;
     // Who plays a match: everyone who had joined by its first game. If that leaves fewer than
     // two (say the original players were all removed), it's whoever played that first game.
+    // Sitting out a game doesn't take a player off the match it's in.
     const roster = (game) => {
       const joined = group.players.filter((p) => playedIn(p, game));
-      return joined.length >= 2 || !game.scores ? joined : group.players.filter((p) => p.id in game.scores);
+      return joined.length >= 2 || !game.scores
+        ? joined
+        : group.players.filter((p) => p.id in game.scores && game.scores[p.id] !== null);
     };
     const done = [];
     let start = 0;
@@ -629,14 +654,15 @@
         }
         let over = false;
         for (const p of players) {
-          totals[p.id] = (totals[p.id] || 0) + Number(game.scores[p.id] || 0);
+          const v = scoreOf(p, game);
+          if (v === null) continue;
+          totals[p.id] = (totals[p.id] || 0) + v;
           if (totals[p.id] >= target) over = true;
         }
         if (!over) return;
         const games = group.games.slice(start, i + 1);
-        const rows = standings({ ...group, players }, games);
-        const best = rows.length ? rows[0].total : 0;
-        done.push({ games, rows, winners: rows.filter((r) => r.total === best).map((r) => r.id) });
+        const rows = matchRows(standings({ ...group, players }, games));
+        done.push({ games, rows, winners: leaderIds(rows) });
         start = i + 1;
         players = null;
         for (const k in totals) delete totals[k];
@@ -650,9 +676,18 @@
     return {
       target,
       done,
-      current: { games, rows: standings({ ...group, players: inPlay }, games), waiting },
+      current: { games, rows: matchRows(standings({ ...group, players: inPlay }, games)), waiting },
       matchWins,
     };
+  }
+
+  // In a match, sitting out a game would mean fewer points, so only the players who played the
+  // most of its games can win it (when nobody sat out, that's everyone, as before). The others
+  // are marked `behind` and listed after them.
+  function matchRows(rows) {
+    const most = Math.max(0, ...rows.map((r) => r.played));
+    for (const r of rows) r.behind = r.played < most;
+    return rows.sort((a, b) => (a.behind === b.behind ? a.total - b.total : a.behind ? 1 : -1));
   }
 
   // What the leaderboard shows: the match in play, or the one that just ended until
@@ -669,13 +704,14 @@
 
   // Everyone tied for the lowest total leads together, and tied players share a rank.
   function leaderIds(rows) {
-    if (!rows.length) return [];
-    const best = rows[0].total;
-    return rows.filter((r) => r.total === best).map((r) => r.id);
+    const open = rows.filter((r) => !r.behind);
+    if (!open.length) return [];
+    const best = open[0].total;
+    return open.filter((r) => r.total === best).map((r) => r.id);
   }
 
   function rankOf(rows, i) {
-    return rows.findIndex((r) => r.total === rows[i].total) + 1;
+    return rows.findIndex((r) => r.total === rows[i].total && !r.behind === !rows[i].behind) + 1;
   }
 
   // What a screen reader hears for a row in the history: the date and every score, not only
@@ -683,7 +719,7 @@
   function gameLabel(group, game) {
     const scores = group.players
       .filter((p) => playedIn(p, game))
-      .map((p) => `${p.name} ${fmtNum(Number(game.scores[p.id] || 0))}`)
+      .map((p) => (satOut(p, game) ? `${p.name} sat out` : `${p.name} ${fmtNum(scoreOf(p, game))}`))
       .join(", ");
     return `Edit game from ${fmtDate(game.date)}${yearMark(game.date)}: ${scores}`;
   }
@@ -772,7 +808,7 @@
           .map((g) => {
             const gt = gameType(g.gameType);
             const bd = board(g);
-            const leader = bd.rows[0];
+            const leader = bd.rows.find((r) => leaderIds(bd.rows).includes(r.id)) || bd.rows[0];
             const games = g.games.length;
             const leadTxt = !g.games.length
               ? "No games yet"
@@ -839,7 +875,7 @@
           leader ? `<span class="crown">${bd.ended ? "🏆" : "👑"}</span>` : ""
         }<div class="lb-wins">${gameWins[row.id]} game${gameWins[row.id] === 1 ? "" : "s"} won${
           anyMatchWon ? ` · ${won} match${won === 1 ? "" : "es"}` : ""
-        }</div></div>
+        }${row.sat ? ` · sat out ${row.sat}${bd.m.target ? " this match" : ""}` : ""}</div></div>
             <div class="lb-score">${fmtNum(row.total)}</div>
           </div>`;
       })
@@ -848,15 +884,23 @@
     // Game-over score: progress in the match in play, or who won the one that just ended.
     let targetBlock = "";
     if (bd.m.target && st.length && totalGames > 0) {
-      const closest = st[st.length - 1]; // highest total = closest to ending the match
+      // Highest total = closest to ending the match. Players who sat out games sort last, so
+      // look for it rather than taking the last row.
+      const closest = st.reduce((a, b) => (b.total > a.total ? b : a));
       const waiting = bd.m.current.waiting;
+      const behind = st.filter((r) => r.behind);
+      const behindNote = behind.length
+        ? `<div class="target-note">${escapeHtml(behind.map((r) => r.name).join(" & "))} sat out ${
+            behind.length === 1 && behind[0].sat === 1 ? "a game" : "games"
+          } of this match, so ${bd.ended ? "couldn't" : "can't"} win it.</div>`
+        : "";
       if (bd.ended) {
         targetBlock = `
         <div class="target-bar"><div class="target-fill" style="width:100%"></div></div>
         <div class="target-note win">🏁 ${escapeHtml(closest.name)} hit ${fmtNum(bd.m.target)}. ${escapeHtml(
           winnerNames(g, bd.ended)
         )} ${bd.ended.winners.length > 1 ? "share" : "wins"} match ${bd.number} with the lowest score!</div>
-        <div class="target-note">The next game you add starts match ${bd.number + 1} from 0.</div>`;
+        <div class="target-note">The next game you add starts match ${bd.number + 1} from 0.</div>${behindNote}`;
       } else if (inPlay) {
         const pct = Math.min(100, Math.round((closest.total / bd.m.target) * 100));
         targetBlock = `
@@ -869,7 +913,7 @@
                 waiting.length === 1 ? "s" : ""
               } from match ${bd.number + 1}.</div>`
             : ""
-        }`;
+        }${behindNote}`;
       }
     }
 
@@ -886,12 +930,14 @@
         .map((game) => {
           const gameGt = gameType(game.gameType || g.gameType);
           let min = Infinity;
-          for (const p of g.players)
-            if (playedIn(p, game)) min = Math.min(min, Number(game.scores[p.id] || 0));
+          for (const p of playersIn(g.players, game)) min = Math.min(min, scoreOf(p, game));
           const parts = g.players
             .filter((p) => playedIn(p, game))
             .map((p) => {
-              const v = Number(game.scores[p.id] || 0);
+              if (satOut(p, game)) {
+                return `<span class="sat-out">${escapeHtml(p.name)} <span class="pts">sat out</span></span>`;
+              }
+              const v = scoreOf(p, game);
               const win = v === min;
               return `<span class="${win ? "winner" : ""}">${escapeHtml(
                 p.name
@@ -1183,16 +1229,21 @@
     // whose number never counted anywhere.
     const inGame = existing ? group.players.filter((p) => playedIn(p, existing)) : group.players;
 
+    // Each player can be marked as sitting this game out: they then have no score for it, rather
+    // than a 0 that would win it.
     const rows = inGame
-      .map(
-        (p) => `
-        <div class="score-input-row">
+      .map((p) => {
+        const out = !!existing && satOut(p, existing);
+        return `
+        <div class="score-input-row${out ? " is-out" : ""}" data-row="${escapeHtml(p.id)}">
           <div class="pname">${escapeHtml(p.name)}</div>
+          <button type="button" class="sit-out-btn" aria-pressed="${out}" data-sit-out="${escapeHtml(p.id)}"
+                  aria-label="${escapeHtml(p.name)} sat out this game">Sat out</button>
           <input type="number" inputmode="numeric" min="0" aria-label="${escapeHtml(p.name)} score" data-score="${escapeHtml(p.id)}"
-                 value="${existing && existing.scores[p.id] != null ? existing.scores[p.id] : ""}"
-                 placeholder="0" />
-        </div>`
-      )
+                 value="${existing && !out && existing.scores[p.id] != null ? existing.scores[p.id] : ""}"
+                 placeholder="${out ? "—" : "0"}"${out ? " disabled" : ""} />
+        </div>`;
+      })
       .join("");
 
     openSheet(
@@ -1205,7 +1256,8 @@
       <div class="field">
         <label>${escapeHtml(currentType.scoreLabel)}</label>
         <div class="card pad-0" style="margin:0">${rows}</div>
-        <div class="hint">${escapeHtml(currentType.hint)}</div>
+        <div class="hint">${escapeHtml(currentType.hint)} Tap “Sat out” for anyone who skipped this game.</div>
+        <div class="sheet-error" role="status" aria-live="polite" data-need-two></div>
       </div>
       <div class="actions">
         ${isEdit ? `<button class="btn danger" data-delete-game>Delete</button>` : ""}
@@ -1214,19 +1266,69 @@
       </div>
     `,
       (sheet) => {
+        const isOut = (pid) => {
+          const b = sheet.querySelector(`[data-sit-out="${pid}"]`);
+          return !!b && b.getAttribute("aria-pressed") === "true";
+        };
+        // Scores kept for players since removed from the group still count as players in an old game.
+        const kept = existing
+          ? Object.keys(existing.scores || {}).filter(
+              (pid) => existing.scores[pid] !== null && !group.players.some((p) => p.id === pid)
+            ).length
+          : 0;
+        const playing = () => kept + inGame.filter((p) => !isOut(p.id)).length;
+        // A game needs two players who played it; say so rather than saving a game nobody can win.
+        const needTwo = () => {
+          const note = sheet.querySelector("[data-need-two]");
+          const short = playing() < 2;
+          const anyOut = inGame.some((p) => isOut(p.id));
+          if (note) {
+            note.textContent = short
+              ? `At least 2 players need to play a game.${anyOut ? " Unmark “Sat out” for someone who played." : ""}`
+              : "";
+          }
+          return short;
+        };
+        sheet.querySelectorAll("[data-sit-out]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const pid = btn.dataset.sitOut;
+            const out = !isOut(pid);
+            btn.setAttribute("aria-pressed", String(out));
+            const row = sheet.querySelector(`[data-row="${pid}"]`);
+            if (row) row.classList.toggle("is-out", out);
+            const inp = sheet.querySelector(`[data-score="${pid}"]`);
+            if (inp) {
+              if (out) inp.value = "";
+              inp.disabled = out;
+              inp.placeholder = out ? "—" : "0";
+            }
+            needTwo();
+          });
+        });
         sheet.querySelector("[data-save-game]").addEventListener("click", () => {
+          if (needTwo()) {
+            const first = sheet.querySelector("[data-sit-out]");
+            if (first) first.focus();
+            return;
+          }
           const newScores = {};
           let anyTyped = false;
           sheet.querySelectorAll("[data-score]").forEach((inp) => {
+            const pid = inp.dataset.score;
+            // A sat-out player's score is null: no points, and not part of this game.
+            if (isOut(pid)) {
+              newScores[pid] = null;
+              return;
+            }
             const v = inp.value.trim();
             if (v !== "") anyTyped = true;
             // The same cleaning the server does, so a "-5" doesn't show here and turn into 0 later.
-            newScores[inp.dataset.score] = normalizeScore(v);
+            newScores[pid] = normalizeScore(v);
           });
           // An empty sheet would add a game everyone "won" with 0.
           if (!anyTyped) {
             toast("Enter the points for this game first");
-            const first = sheet.querySelector("[data-score]");
+            const first = sheet.querySelector("[data-score]:not([disabled])");
             if (first) first.focus();
             return;
           }
@@ -1257,8 +1359,9 @@
             });
           });
         }
-        const firstInput = sheet.querySelector("[data-score]");
+        const firstInput = sheet.querySelector("[data-score]:not([disabled])");
         if (firstInput && !isEdit) firstInput.focus();
+        needTwo();
       }
     );
   }
@@ -1497,7 +1600,7 @@
   function removedWithGames(group, players) {
     const keep = new Set(players.map((p) => p.id));
     return group.players.filter(
-      (p) => !keep.has(p.id) && group.games.some((game) => playedIn(p, game) && p.id in game.scores)
+      (p) => !keep.has(p.id) && group.games.some((game) => scoreOf(p, game) !== null && p.id in game.scores)
     );
   }
 

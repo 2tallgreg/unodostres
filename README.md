@@ -40,6 +40,12 @@ user accounts.
   the games, so editing an old game or changing the score redraws them.
   Leave it blank for an endless tally. Progress bar shows who's closest to
   ending the match.
+- **Sitting out** — in the Add/Edit game sheet, tap **Sat out** for anyone who
+  skipped that game. They get no score for it (not a 0), so they can't win it
+  and it doesn't count toward their total, games won, ties or the game-over
+  score. In a match, only the players who played the most of its games can
+  win it, so skipping a hand never buys a lower total. A game needs at least 2
+  players who played.
 - **Game history** — tap any game to edit or delete it; totals recompute.
 - **Backup & restore** — export/import JSON to keep a backup or move to another
   device.

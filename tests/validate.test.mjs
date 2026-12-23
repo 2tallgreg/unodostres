@@ -109,3 +109,24 @@ test("keeps when a game was added and when a late player joined, and orders same
   assert.deepEqual(group.games.map((g) => g.id), ["c", "a", "b"]);
   assert.equal("at" in group.games[0], false);
 });
+
+test("keeps a sat-out player's null score, and still fills a missing score with 0", () => {
+  const group = normGroup({
+    id: "g",
+    players: [
+      { id: "a", name: "A" },
+      { id: "b", name: "B" },
+      { id: "c", name: "C" },
+    ],
+    games: [
+      { id: "1", date: "2026-12-01", scores: { a: 0, b: 30, c: null } },
+      { id: "2", date: "2026-12-02", scores: { a: 5, b: 0 } },
+      { id: "3", date: "2026-12-03", scores: { a: "7", b: undefined, c: "" } },
+    ],
+  });
+  assert.deepEqual(group.games[0].scores, { a: 0, b: 30, c: null });
+  assert.deepEqual(group.games[1].scores, { a: 5, b: 0, c: 0 }, "a missing score is 0, as before");
+  assert.deepEqual(group.games[2].scores, { a: 7, b: 0, c: 0 }, "only an explicit null means sat out");
+  // Stored as JSON, read back, and normalized again: unchanged.
+  assert.deepEqual(normGroup(JSON.parse(JSON.stringify(group))), group);
+});
