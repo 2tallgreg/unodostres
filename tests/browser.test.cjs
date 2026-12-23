@@ -263,3 +263,27 @@ test('an unclaimed old local tally is still migrated into the first signed-in em
   assert.equal(f.groups[A][0].ownerEmail,A);
   assert.equal(f.groups[B].length,1);
 });
+
+test('rivalry page opens from the board, swaps players, and Back returns to the group',async t=>{
+  const f=await fixture(t); if(!f) return;
+  const g=f.groups[A][0];
+  g.games=[['r1',{p1:0,p2:30,p3:12}],['r2',{p1:22,p2:0,p3:5}],['r3',{p1:0,p2:8,p3:null}]].map(([id,scores],i)=>({id,date:'2026-12-0'+(i+1),gameType:'uno',scores}));
+  const p=await f.context.newPage(); await p.goto(f.origin); await login(p,A);
+  await p.getByText('First private game',{exact:true}).tap();
+  await p.locator('.rivalry-link').tap();
+  await p.getByRole('heading',{name:'Rivalry',exact:true}).waitFor();
+  const first=p.getByRole('combobox',{name:'First player'}), second=p.getByRole('combobox',{name:'Second player'});
+  await first.selectOption('p1'); await second.selectOption('p3');
+  await p.getByText('From the 2 games they both played.',{exact:false}).waitFor();
+  assert.equal(await second.evaluate(el=>el===document.activeElement),true,'focus stays on the picker');
+  // Picking the player on the other side swaps the two.
+  await first.selectOption('p3');
+  assert.deepEqual([await first.inputValue(),await second.inputValue()],['p3','p1']);
+  for (const width of [320,390]) {
+    await p.setViewportSize({width,height:700});
+    assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,'no sideways scroll at '+width);
+  }
+  await p.goBack();
+  await p.getByText('History · 3 games',{exact:true}).waitFor();
+  assert.equal(f.posts.length,0,'looking at a rivalry saves nothing');
+});

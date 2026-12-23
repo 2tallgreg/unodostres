@@ -52,6 +52,11 @@ user accounts.
   where nobody sat out score as before, with one fix: a match total no longer
   counts a game from before a player joined the group, just as the all-time
   tally never did.
+- **Rivalries** — under the leaderboard, open **Rivalry** to see how two players
+  stack up in the games they both played: who came out ahead more often, average
+  points, biggest winning gap, longest run, and matches won. In a bigger group,
+  pick any two players. A game either of them sat out isn't compared. Worked out
+  from the saved games, like the leaderboard.
 - **Game history** — tap any game to edit or delete it; totals recompute.
 - **Backup & restore** — export/import JSON to keep a backup or move to another
   device.
