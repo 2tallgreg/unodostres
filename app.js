@@ -578,7 +578,7 @@
   }
 
   // A player's points in a game, or null if they didn't play it (added to the group later, or
-  // sat it out). Every total, win, tie and match reads scores through this.
+  // sat it out). Wins read scores through this; totals add the sit-out charge (chargeOf).
   function scoreOf(p, game) {
     if (!playedIn(p, game) || satOut(p, game)) return null;
     return Number((game.scores && game.scores[p.id]) || 0);
@@ -589,7 +589,31 @@
     return players.filter((p) => scoreOf(p, game) !== null);
   }
 
-  function standings(group, games = group.games) {
+  // Sitting a game out is charged that game's highest score among the players who played it, so
+  // skipping a hand never buys a lower total (lowest total wins). The scores kept for players
+  // since removed from the group count too, so removing someone never changes anyone else's
+  // total. With nobody's score to go by, it's 0.
+  function chargeOf(group, game) {
+    const byId = new Map(group.players.map((p) => [p.id, p]));
+    let high = 0;
+    for (const [id, raw] of Object.entries(game.scores || {})) {
+      if (raw === null) continue;
+      const p = byId.get(id);
+      if (p && !playedIn(p, game)) continue;
+      high = Math.max(high, Number(raw) || 0);
+    }
+    return high;
+  }
+
+  // What a game adds to a player's total: their score, the charge if they sat it out, or null
+  // if they weren't in the group for it. `whole` is the full group, for the charge, when
+  // `group` holds only some of its players (a match's roster).
+  function pointsOf(p, game, whole) {
+    if (satOut(p, game)) return chargeOf(whole, game);
+    return scoreOf(p, game);
+  }
+
+  function standings(group, games = group.games, whole = group) {
     const rows = group.players.map((p) => ({
       id: p.id,
       name: p.name,
@@ -603,14 +627,20 @@
     for (const game of games) {
       let min = Infinity;
       for (const p of group.players) {
-        if (satOut(p, game)) byId[p.id].sat += 1;
+        if (satOut(p, game)) {
+          // Charged the game's highest score, and never its winner.
+          byId[p.id].total += chargeOf(whole, game);
+          byId[p.id].sat += 1;
+          continue;
+        }
         const v = scoreOf(p, game);
         if (v === null) continue;
         byId[p.id].total += v;
         byId[p.id].played += 1;
         if (v < min) min = v;
       }
-      // Uno scoring: the round winner goes out with 0 — the LOWEST score wins.
+      // Uno scoring: the round winner goes out with 0 — the LOWEST score wins. Only players who
+      // played the game can win it.
       if (min < Infinity) {
         for (const p of group.players) {
           if (scoreOf(p, game) === min) byId[p.id].wins += 1;
@@ -654,15 +684,17 @@
         }
         let over = false;
         for (const p of players) {
-          const v = scoreOf(p, game);
+          // A sat-out game counts here as it does in the totals: at the game's highest score.
+          const v = pointsOf(p, game, group);
           if (v === null) continue;
           totals[p.id] = (totals[p.id] || 0) + v;
           if (totals[p.id] >= target) over = true;
         }
         if (!over) return;
         const games = group.games.slice(start, i + 1);
-        const rows = matchRows(standings({ ...group, players }, games));
-        done.push({ games, rows, winners: leaderIds(rows) });
+        const rows = standings({ ...group, players }, games, group);
+        const best = rows.length ? rows[0].total : 0;
+        done.push({ games, rows, winners: rows.filter((r) => r.total === best).map((r) => r.id) });
         start = i + 1;
         players = null;
         for (const k in totals) delete totals[k];
@@ -676,18 +708,9 @@
     return {
       target,
       done,
-      current: { games, rows: matchRows(standings({ ...group, players: inPlay }, games)), waiting },
+      current: { games, rows: standings({ ...group, players: inPlay }, games, group), waiting },
       matchWins,
     };
-  }
-
-  // In a match, sitting out a game would mean fewer points, so only the players who played the
-  // most of its games can win it (when nobody sat out, that's everyone, as before). The others
-  // are marked `behind` and listed after them.
-  function matchRows(rows) {
-    const most = Math.max(0, ...rows.map((r) => r.played));
-    for (const r of rows) r.behind = r.played < most;
-    return rows.sort((a, b) => (a.behind === b.behind ? a.total - b.total : a.behind ? 1 : -1));
   }
 
   // What the leaderboard shows: the match in play, or the one that just ended until
@@ -704,14 +727,13 @@
 
   // Everyone tied for the lowest total leads together, and tied players share a rank.
   function leaderIds(rows) {
-    const open = rows.filter((r) => !r.behind);
-    if (!open.length) return [];
-    const best = open[0].total;
-    return open.filter((r) => r.total === best).map((r) => r.id);
+    if (!rows.length) return [];
+    const best = rows[0].total;
+    return rows.filter((r) => r.total === best).map((r) => r.id);
   }
 
   function rankOf(rows, i) {
-    return rows.findIndex((r) => r.total === rows[i].total && !r.behind === !rows[i].behind) + 1;
+    return rows.findIndex((r) => r.total === rows[i].total) + 1;
   }
 
   // What a screen reader hears for a row in the history: the date and every score, not only
@@ -808,7 +830,7 @@
           .map((g) => {
             const gt = gameType(g.gameType);
             const bd = board(g);
-            const leader = bd.rows.find((r) => leaderIds(bd.rows).includes(r.id)) || bd.rows[0];
+            const leader = bd.rows[0];
             const games = g.games.length;
             const leadTxt = !g.games.length
               ? "No games yet"
@@ -884,23 +906,15 @@
     // Game-over score: progress in the match in play, or who won the one that just ended.
     let targetBlock = "";
     if (bd.m.target && st.length && totalGames > 0) {
-      // Highest total = closest to ending the match. Players who sat out games sort last, so
-      // look for it rather than taking the last row.
-      const closest = st.reduce((a, b) => (b.total > a.total ? b : a));
+      const closest = st[st.length - 1]; // highest total = closest to ending the match
       const waiting = bd.m.current.waiting;
-      const behind = st.filter((r) => r.behind);
-      const behindNote = behind.length
-        ? `<div class="target-note">${escapeHtml(behind.map((r) => r.name).join(" & "))} sat out ${
-            behind.length === 1 && behind[0].sat === 1 ? "a game" : "games"
-          } of this match, so ${bd.ended ? "couldn't" : "can't"} win it.</div>`
-        : "";
       if (bd.ended) {
         targetBlock = `
         <div class="target-bar"><div class="target-fill" style="width:100%"></div></div>
         <div class="target-note win">🏁 ${escapeHtml(closest.name)} hit ${fmtNum(bd.m.target)}. ${escapeHtml(
           winnerNames(g, bd.ended)
         )} ${bd.ended.winners.length > 1 ? "share" : "wins"} match ${bd.number} with the lowest score!</div>
-        <div class="target-note">The next game you add starts match ${bd.number + 1} from 0.</div>${behindNote}`;
+        <div class="target-note">The next game you add starts match ${bd.number + 1} from 0.</div>`;
       } else if (inPlay) {
         const pct = Math.min(100, Math.round((closest.total / bd.m.target) * 100));
         targetBlock = `
@@ -913,9 +927,15 @@
                 waiting.length === 1 ? "s" : ""
               } from match ${bd.number + 1}.</div>`
             : ""
-        }${behindNote}`;
+        }`;
       }
     }
+
+    // When anyone on the board sat a game out, one line says how that scored.
+    const satNote = st.some((r) => r.sat)
+      ? `
+        <div class="target-note sat-note">Sitting out a game scores that game's highest.</div>`
+      : "";
 
     // History (newest first), with a line under each game that ended a match.
     const endedBy = new Map(bd.m.done.map((m, i) => [m.games[m.games.length - 1].id, { m, n: i + 1 }]));
@@ -971,7 +991,7 @@
 
       <div class="card pad-0">
         ${lb}
-        ${targetBlock}
+        ${targetBlock}${satNote}
       </div>
 
       <div class="row-between">
@@ -1275,7 +1295,7 @@
           noBoxes
             ? `<div class="hint" data-no-boxes>Everyone in this game has since been removed from the group. Its scores stay as they were; you can still change the date or delete it.</div>`
             : `<div class="card pad-0" style="margin:0">${rows}</div>
-        <div class="hint">${escapeHtml(currentType.hint)} Tap “Sat out” for anyone who skipped this game.</div>
+        <div class="hint">${escapeHtml(currentType.hint)} Tap “Sat out” for anyone who skipped this game. Sitting out scores that game's highest.</div>
         <div class="sheet-error" role="status" aria-live="polite" data-need-two></div>`
         }
       </div>

@@ -634,3 +634,5 @@ input[type="number"] { font-variant-numeric: tabular-nums; }
 .sheet-error:empty { display: none; }
 .game-scores .sat-out { color: var(--muted); }
 .game-scores .sat-out .pts { font-style: italic; }
+/* The board's one-line note on how sitting out scores, with room above it after the rows. */
+.lb-row + .sat-note { padding-top: 12px; }

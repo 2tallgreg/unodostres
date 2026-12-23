@@ -328,7 +328,37 @@ test('opening the app with no connection shows the offline banner', async () => 
 });
 
 // Sitting out a game: the player has a null score for it, which counts for nothing anywhere.
-test('a player who sat out a game is not its winner and adds nothing to totals, ties or crowns', async () => {
+// The review's repro: with nobody sitting out, a late joiner and a backdated game score exactly as
+// on main. A and B play g1; J is added; g2 is played; then g0 is added for an earlier date. J
+// played g0 and g2 only, and leads with 5, as on main (an earlier draft of sitting out took the
+// lead from J for having played fewer games).
+test('with nobody sitting out, a late joiner and a backdated game score as they did before', async () => {
+  const env = makeEnv(); const t = await boot(env);
+  const T = Date.UTC(2026, 11, 20, 21);
+  const grp = t.normalizeGroup({ id: 'g', name: 'G', target: 1000, members: [],
+    players: [{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }, { id: 'j', name: 'J', since: '2026-12-20', sinceAt: T }],
+    games: [
+      { id: 'g1', date: '2026-12-20', gameType: 'uno', at: T - 3600000, scores: { a: 10, b: 20 } },
+      { id: 'g2', date: '2026-12-21', gameType: 'uno', at: T + 86400000, scores: { a: 30, b: 25, j: 0 } },
+      { id: 'g0', date: '2026-12-19', gameType: 'uno', at: T + 2 * 86400000, scores: { a: 15, b: 15, j: 5 } },
+    ] });
+  assert.deepEqual(grp.games.map((x) => x.id), ['g0', 'g1', 'g2']);
+  const bd = t.board(grp);
+  assert.equal(bd.ended, null);
+  assert.equal(bd.number, 1);
+  assert.deepEqual(bd.rows.map((r) => [r.id, r.total]), [['j', 5], ['a', 55], ['b', 60]]);
+  assert.deepEqual(bd.rows.map((_, i) => t.rankOf(bd.rows, i)), [1, 2, 3]);
+  assert.deepEqual(t.leaderIds(bd.rows), ['j']);
+  assert.deepEqual(t.standings(grp).map((r) => [r.id, r.total, r.wins]), [['j', 5, 2], ['a', 55, 1], ['b', 60, 0]]);
+  t.state.groups = [grp]; t.renderGroup(grp);
+  assert.equal((t.app.innerHTML.match(/class="crown"/g) || []).length, 1);
+  assert.match(t.app.innerHTML, /Match 1 ends at 1,000 · B is 940 away/);
+  assert.doesNotMatch(t.app.innerHTML, /sat out|Sitting out/);
+  t.renderHome();
+  assert.match(t.app.innerHTML, /J leads match 1 · 5/);
+});
+
+test('a player who sat out a game is charged its highest score, and is never its winner', async () => {
   const env = makeEnv(); const t = await boot(env);
   const players = [{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }, { id: 'c', name: 'C' }];
   const g = (id, scores, date = '2026-12-01') => ({ id, date, gameType: 'uno', scores });
@@ -336,103 +366,180 @@ test('a player who sat out a game is not its winner and adds nothing to totals, 
     games: [g('1', { a: 0, b: 30, c: null }), g('2', { a: 20, b: 0, c: 10 }), g('3', { a: 5, b: 0, c: 40 })] });
   assert.equal(grp.games[0].scores.c, null, 'normalizing keeps the sat-out mark');
 
+  // C sat out game 1, whose highest score was B's 30: C is charged 30.
   const rows = t.standings(grp);
   const by = Object.fromEntries(rows.map((r) => [r.id, r]));
-  assert.deepEqual([by.a.total, by.b.total, by.c.total], [25, 30, 50]);
-  assert.deepEqual([by.a.wins, by.b.wins, by.c.wins], [1, 2, 0], 'C, who sat out game 1, did not win it at 0');
+  assert.deepEqual([by.a.total, by.b.total, by.c.total], [25, 30, 80]);
+  assert.deepEqual([by.a.wins, by.b.wins, by.c.wins], [1, 2, 0], 'C, who sat out game 1, did not win it');
   assert.deepEqual([by.a.played, by.b.played, by.c.played], [3, 3, 2]);
   assert.deepEqual([by.a.sat, by.b.sat, by.c.sat], [0, 0, 1]);
+  assert.deepEqual(rows.map((r) => r.id), ['a', 'b', 'c']);
 
-  // Entered as 0 instead, C would have tied A for game 1 and shared the crown.
+  // Entered as 0 instead, C would have tied A for game 1 and been in the lead.
   const asZero = t.normalizeGroup({ ...grp, games: [g('1', { a: 0, b: 30, c: 0 }), ...grp.games.slice(1)] });
   assert.equal(t.standings(asZero).find((r) => r.id === 'c').wins, 1, 'the old way: a 0 counts as a win');
+  assert.equal(t.standings(asZero).find((r) => r.id === 'c').total, 50);
+
+  // Even when the charge equals the winning score, the game isn't a win for the player who sat out.
+  const flat = t.normalizeGroup({ ...grp, games: [g('1', { a: 0, b: 0, c: null })] });
+  assert.deepEqual(t.standings(flat).map((r) => [r.id, r.total, r.wins]), [['a', 0, 1], ['b', 0, 1], ['c', 0, 0]]);
 
   // History shows "sat out", with no winner highlight, and so does the screen-reader label.
+  // The board says in one line how sitting out scores.
   t.state.groups = [grp]; t.renderGroup(grp);
   assert.match(t.app.innerHTML, /<span class="sat-out">C <span class="pts">sat out<\/span><\/span>/);
   assert.doesNotMatch(t.app.innerHTML, /class="winner">C /);
   assert.match(t.gameLabel(grp, grp.games[0]), /: A 0, B 30, C sat out$/);
-  assert.match(t.app.innerHTML, /0 games won · sat out 1/);
+  assert.match(t.app.innerHTML, /0 games won · sat out 1</);
+  assert.match(t.app.innerHTML, /Sitting out a game scores that game's highest\./);
+  assert.match(t.app.innerHTML, /<div class="lb-score">80<\/div>/);
   t.renderHome();
   assert.match(t.app.innerHTML, /A leads · 25/);
 
-  // A game everyone but one sat out has no winner.
+  // A game everyone but one sat out: the one who played wins it, the others are charged that score.
   const lone = t.normalizeGroup({ ...grp, games: [g('1', { a: 7, b: null, c: null })] });
-  assert.equal(t.standings(lone).find((r) => r.id === 'a').wins, 1);
+  assert.deepEqual(t.standings(lone).map((r) => [r.id, r.total, r.wins]), [['a', 7, 1], ['b', 7, 0], ['c', 7, 0]]);
+  // Nobody played: no winner, nothing charged.
   const none = t.normalizeGroup({ ...grp, games: [g('1', { a: null, b: null, c: null })] });
-  assert.deepEqual(t.standings(none).map((r) => r.wins), [0, 0, 0]);
+  assert.deepEqual(t.standings(none).map((r) => [r.total, r.wins]), [[0, 0], [0, 0], [0, 0]]);
 
-  // Removing a player who only ever sat out has no scores to warn about.
-  const onlyOut = t.normalizeGroup({ ...grp, games: [g('1', { a: 0, b: 30, c: null })] });
-  assert.deepEqual(t.removedWithGames(onlyOut, onlyOut.players.filter((p) => p.id !== 'c')), []);
+  // A late joiner is told apart from someone who sat out: C, added on 12-02, has no score in
+  // game 1 at all and isn't charged for it; C sat out game 2 and is charged its highest, 50.
+  const late = t.normalizeGroup({ ...grp, players: [players[0], players[1], { id: 'c', name: 'C', since: '2026-12-02' }],
+    games: [g('1', { a: 30, b: 40 }, '2026-12-01'), g('2', { a: 0, b: 50, c: null }, '2026-12-02')] });
+  assert.equal(late.games[0].scores.c, 0, 'a missing score is filled in as 0, as before');
+  assert.deepEqual(t.standings(late).map((r) => [r.id, r.total, r.sat, r.played]), [['a', 30, 0, 2], ['c', 50, 1, 0], ['b', 90, 0, 2]]);
 
-  // Old games, with everyone scored, read exactly as before: a missing score is still 0.
+  // Old games, with everyone scored, read exactly as before: a missing score is still 0, and
+  // the board has no sitting-out line.
   const legacy = t.normalizeGroup({ id: 'old', name: 'Old', members: [], players: players.slice(0, 2),
     games: [g('1', { a: 10 }), g('2', { a: 0, b: 15 })] });
   assert.deepEqual(legacy.games[0].scores, { a: 10, b: 0 });
   assert.deepEqual(t.standings(legacy).map((r) => [r.id, r.total, r.wins, r.sat]), [['a', 10, 1, 0], ['b', 15, 1, 0]]);
+  t.state.groups = [legacy]; t.renderGroup(legacy);
+  assert.doesNotMatch(t.app.innerHTML, /Sitting out|sat out/);
 });
 
-test('in a match, a sat-out game adds nothing to the game-over score and the player who sat out cannot win it', async () => {
+test('ties count the charge: a player who sat out can share the lead and the rank', async () => {
+  const env = makeEnv(); const t = await boot(env);
+  const players = [{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }, { id: 'c', name: 'C' }];
+  const g = (id, scores) => ({ id, date: '2026-12-01', gameType: 'uno', scores });
+  // C is charged 20 for game 1: A 30, B 30, C 30.
+  const grp = t.normalizeGroup({ id: 'g', name: 'G', target: null, members: [], players,
+    games: [g('1', { a: 10, b: 20, c: null }), g('2', { a: 20, b: 10, c: 10 })] });
+  const rows = t.board(grp).rows;
+  assert.deepEqual(rows.map((r) => r.total), [30, 30, 30]);
+  assert.deepEqual(t.leaderIds(rows), ['a', 'b', 'c']);
+  assert.deepEqual(rows.map((_, i) => t.rankOf(rows, i)), [1, 1, 1]);
+  t.state.groups = [grp]; t.renderGroup(grp);
+  assert.equal((t.app.innerHTML.match(/class="crown"/g) || []).length, 3);
+  t.renderHome();
+  assert.match(t.app.innerHTML, /A &amp; B &amp; C lead · 30/);
+
+  // A tie at the end of a match is shared, charge included: C, charged 60, ties A at 70.
+  const m = t.matches(t.normalizeGroup({ ...grp, target: 100, games: [g('1', { a: 10, b: 60, c: null }), g('2', { a: 60, b: 50, c: 10 })] }));
+  assert.equal(m.done.length, 1);
+  assert.deepEqual(m.done[0].rows.map((r) => [r.id, r.total]), [['a', 70], ['c', 70], ['b', 110]]);
+  assert.deepEqual(m.done[0].winners, ['a', 'c']);
+  assert.deepEqual(m.done[0].rows.map((_, i) => t.rankOf(m.done[0].rows, i)), [1, 1, 3]);
+});
+
+test('in a match, the charge counts toward the totals and the game-over score', async () => {
   const env = makeEnv(); const t = await boot(env);
   const players = [{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }, { id: 'c', name: 'C' }];
   const g = (id, date, scores) => ({ id, date, gameType: 'uno', scores });
-  // C sits out game 2. Game 3 takes B to 100 and ends match 1: A 60, B 100, C 30.
-  const grp = t.normalizeGroup({ id: 'g', name: 'G', target: 100, members: [], players, games: [
-    g('1', '2026-12-01', { a: 30, b: 40, c: 0 }),
-    g('2', '2026-12-02', { a: 0, b: 50, c: null }),
-    g('3', '2026-12-03', { a: 30, b: 10, c: 30 }),
-    g('4', '2026-12-04', { a: 5, b: 0, c: 10 }),
+
+  // The review's second repro: B reaches 110 and ends the match. A is charged C's 3 for game 1
+  // and C is charged B's 110 for game 2: A 8, B 110, C 113. Lowest total wins: A, not B.
+  const rev = t.normalizeGroup({ id: 'g', name: 'G', target: 100, members: [], players, games: [
+    g('1', '2026-12-01', { a: null, b: 0, c: 3 }),
+    g('2', '2026-12-02', { a: 5, b: 110, c: null }),
   ] });
-  let m = t.matches(grp);
+  let m = t.matches(rev);
   assert.equal(m.done.length, 1);
-  assert.deepEqual(m.done[0].games.map((x) => x.id), ['1', '2', '3']);
-  assert.deepEqual(m.done[0].winners, ['a'], 'C has the lowest total only because C sat out a game');
-  assert.deepEqual(m.done[0].rows.map((r) => [r.id, r.total, !!r.behind]), [['a', 60, false], ['b', 100, false], ['c', 30, true]]);
-  assert.deepEqual(m.done[0].rows.map((_, i) => t.rankOf(m.done[0].rows, i)), [1, 2, 3]);
+  assert.deepEqual(m.done[0].rows.map((r) => [r.id, r.total]), [['a', 8], ['b', 110], ['c', 113]]);
+  assert.deepEqual(m.done[0].winners, ['a']);
   assert.deepEqual(m.matchWins, { a: 1 });
-  assert.deepEqual(m.current.rows.map((r) => r.id), ['b', 'a', 'c'], 'C plays match 2 as usual');
-  assert.ok(m.current.rows.every((r) => !r.behind));
-
-  // A sat-out game never counts toward the game-over score. Entered as 0, C would have won match 1.
-  const asZero = t.normalizeGroup({ ...grp, games: grp.games.map((x) => (x.id === '2' ? { ...x, scores: { ...x.scores, c: 0 } } : x)) });
-  assert.deepEqual(t.matches(asZero).done[0].winners, ['c'], 'the old way: the 0 wins the match');
-
-  // The game that ends a match can be one a player sat out: B reaches 61 in game 2, which C
-  // sat out, so C (at 0) can't win match 1.
-  const near = t.normalizeGroup({ ...grp, target: 61, games: grp.games.slice(0, 2) });
-  assert.equal(t.matches(near).done.length, 1, 'B (90) ends it');
-  assert.deepEqual(t.matches(near).done[0].winners, ['a']);
-
-  // In the match in play, the crown goes to the lowest total among those who played every game.
-  const live = t.normalizeGroup({ ...grp, games: grp.games.slice(0, 2) });
-  let bd = t.board(live);
-  assert.equal(bd.ended, null);
-  assert.deepEqual(t.leaderIds(bd.rows), ['a']);
-  t.state.groups = [live]; t.renderGroup(live);
-  assert.match(t.app.innerHTML, /C sat out a game of this match, so can't win it/);
-  assert.match(t.app.innerHTML, /sat out 1 this match/);
+  assert.deepEqual(t.standings(rev).map((r) => [r.id, r.wins]), [['a', 1], ['b', 1], ['c', 0]]);
+  t.state.groups = [rev]; t.renderGroup(rev);
+  assert.match(t.app.innerHTML, /A wins match 1 with the lowest score!/);
   assert.equal((t.app.innerHTML.match(/class="crown"/g) || []).length, 1);
-  // The note names the player closest to the score by total, not by row order.
-  assert.match(t.app.innerHTML, /B is 10 away/);
+  assert.match(t.app.innerHTML, /<div class="lb-row leader">[\s\S]*?A <span class="crown">🏆/);
+  assert.match(t.app.innerHTML, /Sitting out a game scores that game's highest\./);
   t.renderHome();
-  assert.match(t.app.innerHTML, /A leads match 1 · 30/);
+  assert.match(t.app.innerHTML, /A won match 1/);
 
-  // When everyone sat out the same number of games, everyone can win, lowest total first.
-  const even = t.normalizeGroup({ ...grp, games: [g('1', '2026-12-01', { a: null, b: 40, c: 0 }), g('2', '2026-12-02', { a: 20, b: null, c: 70 }), g('3', '2026-12-03', { a: 90, b: 70, c: null })] });
-  assert.deepEqual(t.matches(even).done[0].winners, ['c']);
+  // The charge alone can end a match: C (50) sits out game 2, whose highest is B's 15, and
+  // reaches 65 of 60. A, at 10, wins it.
+  const byCharge = t.normalizeGroup({ id: 'g', name: 'G', target: 60, members: [], players, games: [
+    g('1', '2026-12-01', { a: 10, b: 20, c: 50 }),
+    g('2', '2026-12-02', { a: 0, b: 15, c: null }),
+    g('3', '2026-12-03', { a: 5, b: 5, c: 5 }),
+  ] });
+  m = t.matches(byCharge);
+  assert.equal(m.done.length, 1);
+  assert.deepEqual(m.done[0].games.map((x) => x.id), ['1', '2']);
+  assert.deepEqual(m.done[0].rows.map((r) => [r.id, r.total]), [['a', 10], ['b', 35], ['c', 65]]);
+  assert.deepEqual(m.done[0].winners, ['a']);
+  assert.deepEqual(m.current.rows.map((r) => r.total), [5, 5, 5], 'match 2 starts from 0');
 
-  // Sitting out the first game of a match keeps the player in that match's roster.
-  const first = t.normalizeGroup({ ...grp, games: [g('1', '2026-12-01', { a: 30, b: 40, c: null })] });
-  assert.deepEqual(t.matches(first).current.rows.map((r) => r.id).sort(), ['a', 'b', 'c']);
-  assert.deepEqual(t.matches(first).current.waiting, []);
+  // In the match in play, the charge counts toward the crown and the distance to the score.
+  const live = t.normalizeGroup({ ...byCharge, target: 100 });
+  const bd = t.board(live);
+  assert.equal(bd.ended, null);
+  assert.deepEqual(bd.rows.map((r) => [r.id, r.total]), [['a', 15], ['b', 40], ['c', 70]]);
+  t.state.groups = [live]; t.renderGroup(live);
+  assert.match(t.app.innerHTML, /C is 30 away/);
+  assert.match(t.app.innerHTML, /sat out 1 this match/);
+  t.renderHome();
+  assert.match(t.app.innerHTML, /A leads match 1 · 15/);
 
-  // A late joiner is still told apart from someone who sat out: C, added on 12-02, has no
-  // score in game 1 at all, and isn't counted as having sat it out.
-  const late = t.normalizeGroup({ ...grp, players: [players[0], players[1], { id: 'c', name: 'C', since: '2026-12-02' }],
-    games: [g('1', '2026-12-01', { a: 30, b: 40 }), g('2', '2026-12-02', { a: 0, b: 50, c: null })] });
-  assert.equal(late.games[0].scores.c, 0, 'a missing score is filled in as 0, as before');
-  assert.deepEqual(t.standings(late).map((r) => [r.id, r.sat, r.played]).sort(), [['a', 0, 2], ['b', 0, 2], ['c', 1, 0]]);
+  // Sitting out the first game of a match keeps the player in that match.
+  const first = t.matches(t.normalizeGroup({ ...rev, games: [g('1', '2026-12-01', { a: 30, b: 40, c: null })] }));
+  assert.deepEqual(first.current.rows.map((r) => [r.id, r.total]), [['a', 30], ['b', 40], ['c', 40]]);
+  assert.deepEqual(first.current.waiting, []);
+
+  // The charge is the game's own highest score, also when it was a player waiting to join the
+  // next match: J, added during match 1, scores 80 in game 2, which B sat out.
+  const T = Date.UTC(2026, 11, 1, 22);
+  const waiting = t.normalizeGroup({ id: 'w', name: 'W', target: 500, members: [],
+    players: [players[0], players[1], { id: 'j', name: 'J', since: '2026-12-01', sinceAt: T }], games: [
+      { id: '1', date: '2026-12-01', gameType: 'uno', at: T - 1000, scores: { a: 10, b: 20 } },
+      { id: '2', date: '2026-12-02', gameType: 'uno', at: T + 1000, scores: { a: 5, b: null, j: 80 } },
+    ] });
+  const wb = t.board(waiting);
+  assert.deepEqual(wb.rows.map((r) => [r.id, r.total]), [['a', 15], ['b', 100]]);
+  assert.deepEqual(wb.m.current.waiting.map((p) => p.id), ['j']);
+  assert.equal(t.standings(waiting).find((r) => r.id === 'b').total, 100, 'the same charge in the all-time tally');
+});
+
+test('removing a player: a removed sitter leaves the others as they were, and a removed top score still sets the charge', async () => {
+  const env = makeEnv(); const t = await boot(env);
+  const players = [{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }, { id: 'c', name: 'C' }];
+  const g = (id, date, scores) => ({ id, date, gameType: 'uno', scores });
+  const games = [g('1', '2026-12-01', { a: 0, b: 30, c: null }), g('2', '2026-12-02', { a: 20, b: 0, c: 50 })];
+  const grp = t.normalizeGroup({ id: 'g', name: 'G', target: null, members: [], players, games });
+
+  // C sat out game 1 and is then removed: A and B's totals and wins don't change, and the
+  // sat-out mark stays with the game.
+  const noC = t.normalizeGroup({ ...grp, players: players.slice(0, 2) });
+  assert.deepEqual(t.standings(grp).filter((r) => r.id !== 'c').map((r) => [r.id, r.total, r.wins]), [['a', 20, 1], ['b', 30, 1]]);
+  assert.deepEqual(t.standings(noC).map((r) => [r.id, r.total, r.wins]), [['a', 20, 1], ['b', 30, 1]]);
+  assert.equal(noC.games[0].scores.c, null);
+  t.state.groups = [noC]; t.renderGroup(noC);
+  assert.doesNotMatch(t.app.innerHTML, /sat out|Sitting out/, 'nobody on the board sat out');
+  // A player who only ever sat out has no scores to warn about on removal.
+  const onlyOut = t.normalizeGroup({ ...grp, games: [games[0]] });
+  assert.deepEqual(t.removedWithGames(onlyOut, onlyOut.players.filter((p) => p.id !== 'c')), []);
+
+  // B sat out a game whose highest score was C's 50. Removing C keeps B's charge at 50, so
+  // removing someone never changes anyone else's total.
+  const bOut = t.normalizeGroup({ ...grp, games: [g('1', '2026-12-01', { a: 5, b: null, c: 50 })] });
+  assert.equal(t.standings(bOut).find((r) => r.id === 'b').total, 50);
+  const bOutNoC = t.normalizeGroup({ ...bOut, players: players.slice(0, 2) });
+  assert.deepEqual(t.standings(bOutNoC).map((r) => [r.id, r.total, r.wins]), [['a', 5, 1], ['b', 50, 0]]);
+  // And in a match, too.
+  assert.deepEqual(t.matches(t.normalizeGroup({ ...bOutNoC, target: 40 })).done[0].winners, ['a']);
 });
 
 test('a sat-out mark survives sync, a two-device merge and a backup', async () => {
