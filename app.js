@@ -972,7 +972,19 @@
     });
   }
 
+  // What Cancel, Escape or the backdrop does on the open sheet when it isn't just closing it:
+  // a confirm raised from another sheet goes back to that sheet.
+  let sheetCancel = null;
+
+  function cancelSheet() {
+    const back = sheetCancel;
+    sheetCancel = null;
+    if (back) back();
+    else closeSheet();
+  }
+
   function openSheet(innerHTML, onMount) {
+    sheetCancel = null;
     if (!modalOpen()) {
       sheetOpener = document.activeElement;
       sheetOpenerKey = focusKey(sheetOpener);
@@ -998,6 +1010,7 @@
   }
 
   function closeSheet() {
+    sheetCancel = null;
     modalRoot.innerHTML = "";
     const opener = sheetOpener;
     const key = sheetOpenerKey;
@@ -1022,7 +1035,7 @@
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && modalOpen()) {
       e.preventDefault();
-      closeSheet();
+      cancelSheet();
       return;
     }
     if ((e.key === "Enter" || e.key === " ") && e.target.matches && e.target.matches('[role="button"]:not(button)')) {
@@ -1194,6 +1207,9 @@
         </div>`
       )
       .join("");
+    // Everyone in an old game may since have been removed. Its scores stay with it, so there's
+    // nothing to type, but the date can still be changed (or the game deleted).
+    const noBoxes = isEdit && !inGame.length;
 
     openSheet(
       `
@@ -1204,8 +1220,12 @@
       </div>
       <div class="field">
         <label>${escapeHtml(currentType.scoreLabel)}</label>
-        <div class="card pad-0" style="margin:0">${rows}</div>
-        <div class="hint">${escapeHtml(currentType.hint)}</div>
+        ${
+          noBoxes
+            ? `<div class="hint" data-no-boxes>Everyone in this game has since been removed from the group. Its scores stay as they were; you can still change the date or delete it.</div>`
+            : `<div class="card pad-0" style="margin:0">${rows}</div>
+        <div class="hint">${escapeHtml(currentType.hint)}</div>`
+        }
       </div>
       <div class="actions">
         ${isEdit ? `<button class="btn danger" data-delete-game>Delete</button>` : ""}
@@ -1224,7 +1244,7 @@
             newScores[inp.dataset.score] = normalizeScore(v);
           });
           // An empty sheet would add a game everyone "won" with 0.
-          if (!anyTyped) {
+          if (!anyTyped && !noBoxes) {
             toast("Enter the points for this game first");
             const first = sheet.querySelector("[data-score]");
             if (first) first.focus();
@@ -1501,9 +1521,10 @@
     );
   }
 
-  function editGroupSheet(group) {
+  // draft: the edit so far, when coming back from the "Remove X?" confirm.
+  function editGroupSheet(group, draft) {
     // Work on a draft copy of players so cancel is clean.
-    let players = group.players.map((p) => ({ ...p }));
+    let players = draft ? draft.players : group.players.map((p) => ({ ...p }));
 
     // Each player is a name box, so a typo can be fixed without removing the player (which takes
     // their scores off the board).
@@ -1522,6 +1543,9 @@
     const updateSave = (sheet) => {
       const all = withTyped(players.map((p) => p.name), sheet.querySelector("[data-player]").value);
       sheet.querySelector("[data-save]").disabled = !all || all.length < 2;
+      // Full, with a name still in the Add box: say why Save is off.
+      const full = sheet.querySelector("[data-full-hint]");
+      if (full) full.hidden = !!all;
     };
 
     openSheet(
@@ -1529,7 +1553,7 @@
       <h2>Edit group</h2>
       <div class="field">
         <label>Group name</label>
-        <input type="text" data-name maxlength="${MAX_GROUP_NAME}" value="${escapeHtml(group.name)}" />
+        <input type="text" data-name maxlength="${MAX_GROUP_NAME}" value="${escapeHtml(draft ? draft.name : group.name)}" />
       </div>
       <div class="field">
         <label>Players</label>
@@ -1538,6 +1562,7 @@
           <input type="text" data-player maxlength="${MAX_NAME}" placeholder="Add player" />
           <button class="btn" data-add-player>Add</button>
         </div>
+        <div class="hint" data-full-hint role="status" hidden>A group can have up to ${MAX_PLAYERS} players. Clear the Add box (or remove someone) to save.</div>
         <div class="hint">Tap a name to fix it. A player added now joins from the next game. Removing a player takes their scores off the leaderboard and history.</div>
       </div>
       <div class="actions">
@@ -1607,7 +1632,9 @@
               gone.length > 1 ? "them" : "the same name"
             } back later starts from 0.`,
             apply,
-            "Remove"
+            "Remove",
+            // Cancel goes back to this edit as it was, renames, name and added players included.
+            () => editGroupSheet(group, { name: newName, players })
           );
         });
         renderPlayers(sheet);
@@ -1617,7 +1644,8 @@
 
   /* ---------------- Confirm sheet ---------------- */
 
-  function confirmSheet(title, body, onConfirm, confirmLabel) {
+  // onCancel, when given, runs instead of closing on Cancel, Escape or a tap on the backdrop.
+  function confirmSheet(title, body, onConfirm, confirmLabel, onCancel) {
     openSheet(
       `
       <h2>${escapeHtml(title)}</h2>
@@ -1630,6 +1658,7 @@
       </div>
     `,
       (sheet) => {
+        sheetCancel = onCancel || null;
         // One press: logging out can wait on the network, and a second tap shouldn't run it twice.
         const btn = sheet.querySelector("[data-confirm]");
         btn.addEventListener("click", () => {
@@ -1777,7 +1806,7 @@
   document.addEventListener("click", (e) => {
     // Sheet close (backdrop or cancel buttons)
     if (e.target.matches("[data-close-sheet]") || e.target.closest(".sheet-backdrop") === e.target) {
-      closeSheet();
+      cancelSheet();
       return;
     }
 
@@ -1892,7 +1921,7 @@
   let authBusy = false;
 
   async function submitAuth() {
-    if (authBusy) return; // Enter pressed again while the first try is still out
+    if (authBusy) return; // Enter pressed again while the first try (or its first load) is still out
     const email = (app.querySelector("[data-email]").value || "").trim();
     const password = app.querySelector("[data-password]").value || "";
     authDraftEmail = email;
@@ -1905,35 +1934,48 @@
       btn.disabled = true;
       btn.textContent = authMode === "signup" ? "Creating account…" : "Logging in…";
     }
+    // Busy until the account's groups have loaded too, so Enter can't send a second sign-in
+    // while the first one is still settling.
     authBusy = true;
-    let r;
     try {
-      r = authMode === "signup" ? await Auth.signup(email, password) : await Auth.login(email, password);
-    } catch (err) {
-      authBusy = false;
-      renderAuth(authErrorMessage(err, authMode));
-      return;
-    }
-    authBusy = false;
-    setSession(r.email);
-    setOnline(true);
-    authDraftEmail = "";
-    try {
-      await loadAccountData();
-    } catch (err) {
-      if (err && err.status === 401) {
-        // Signed in, yet the next request came back "Not signed in": the browser didn't keep the
-        // sign-in cookie. Saying "Not signed in" on the login screen just loops.
+      let r;
+      try {
+        r = authMode === "signup" ? await Auth.signup(email, password) : await Auth.login(email, password);
+      } catch (err) {
+        renderAuth(authErrorMessage(err, authMode));
+        return;
+      }
+      setSession(r.email);
+      setOnline(true);
+      authDraftEmail = "";
+      // Signed in, yet the next request came back "Not signed in": the browser didn't keep the
+      // sign-in cookie. Saying "Not signed in" on the login screen just loops.
+      const cookieLost = () => {
         authDraftEmail = r.email;
         setSession(null);
         renderAuth("You signed in, but this browser didn't keep the sign-in. Allow cookies for this site (and turn off private browsing), then try again.");
+      };
+      try {
+        await loadAccountData();
+      } catch (err) {
+        if (err && err.status === 401) {
+          cookieLost();
+          return;
+        }
+        // Signed in but the groups didn't load: carry on from this device's copy; sync retries.
+        setOnline(false);
+      }
+      // With unsynced edits the load goes through pushNow, which handles a 401 itself by
+      // signing out rather than throwing. Same cause, same explanation.
+      if (!session) {
+        cookieLost();
         return;
       }
-      // Signed in but the groups didn't load: carry on from this device's copy; sync retries.
-      setOnline(false);
+      go("#/");
+      render();
+    } finally {
+      authBusy = false;
     }
-    go("#/");
-    render();
   }
 
   // Pull the account's groups; if the account is empty but this device has
