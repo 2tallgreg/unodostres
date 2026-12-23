@@ -1,7 +1,9 @@
 // Drives app.js's sync code in a bare VM with a fake DOM and an in-memory server.
 const fs = require('fs'), vm = require('vm'), assert = require('assert'), path = require('path'), test = require('node:test');
+// The server's own guard, so the fake server below treats a push without `sitOut: true` as api/groups.js does.
+const validate = import(require('url').pathToFileURL(path.join(__dirname, '..', 'api', '_lib', 'validate.js')).href);
 const src = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8').replace(/\n  boot\(\);\n\}\)\(\);\s*$/, `
-  globalThis.__t = { get state(){return state}, set state(v){state=v}, save, pushNow, pull, get pending(){return pending}, loadAccountData, matches, board, renderGroup, renderHome, normalizeGroup, mergeGroup, get app(){return app}, get online(){return online}, authErrorMessage, leaderIds, rankOf, gameLabel, mergeImport, withTyped, removedWithGames, MAX_PLAYERS, submitAuth, standings, gameSheet, removalNote, cssStr };
+  globalThis.__t = { get state(){return state}, set state(v){state=v}, save, importBackup, signOutLocal, pushNow, pull, get pending(){return pending}, loadAccountData, matches, board, renderGroup, renderHome, normalizeGroup, mergeGroup, get app(){return app}, get online(){return online}, authErrorMessage, leaderIds, rankOf, gameLabel, mergeImport, withTyped, removedWithGames, MAX_PLAYERS, submitAuth, standings, gameSheet, removalNote, cssStr };
   boot();
 })();`);
 if (!src.includes('__t')) throw new Error('inject failed');
@@ -43,10 +45,12 @@ function makeEnv(shared) {
         // Like api/groups.js: a group pushed from an older version is a conflict, not an overwrite.
         const conflicts = [];
         const strip = ({ version, ownerEmail, isOwner, ...rest }) => rest;
-        for (const g of body.groups) {
+        const { keepSitOuts } = await validate;
+        for (let g of body.groups) {
           const i = server.groups.findIndex(x => x.id === g.id);
           if (i < 0) { server.groups.push({ ...strip(g), version: 'v' + (++server.clock || (server.clock = 1)) }); continue; }
           const stored = server.groups[i];
+          if (body.sitOut !== true) g = keepSitOuts(g, stored);
           if (body.merge === true && g.version && stored.version && g.version !== stored.version) { conflicts.push(g.id); continue; }
           if (JSON.stringify(strip(stored)) !== JSON.stringify(strip(g))) server.groups[i] = { ...strip(g), version: 'v' + (server.clock = (server.clock || 0) + 1) };
         }
@@ -734,4 +738,109 @@ test('the Add game sheet: a labelled Sat out toggle, a null score, and a note wh
   assert.ok(sheet.querySelectorAll('[data-sit-out]').every((b) => b.getAttribute('aria-pressed') === 'false'));
   sheet.querySelector('[data-save-game]').click();
   assert.deepEqual(old.games[0].scores, { a: 0, b: 42 });
+});
+
+// Three players, so a game can have one player sit out and still have two who played.
+const trio = (scores, extra = {}) => ({ id: 'g1', name: 'G', gameType: 'uno', target: null,
+  players: [{ id: 'p1', name: 'A' }, { id: 'p2', name: 'B' }, { id: 'p3', name: 'C' }],
+  games: [{ id: 'x', date: '2026-12-01', gameType: 'uno', scores }], members: [], ...extra });
+const xScores = (groups) => groups[0].games.find((g) => g.id === 'x').scores;
+const settle = async (env) => { for (let i = 0; i < 3; i++) { await env.runTimers(); for (let j = 0; j < 5; j++) await tick(); } };
+
+test('an unsynced edit from the old app, pushed by the new one, keeps the sat-out marks', async () => {
+  // The server has C sitting out game x. The old app read that null as 0 into its cache and its base,
+  // then the group was renamed offline, so the edit is still waiting to go up.
+  const env = makeEnv();
+  env.server.groups = [trio({ p1: 0, p2: 30, p3: null }, { version: 'v1' })];
+  env.server.clock = 1;
+  const oldCopy = trio({ p1: 0, p2: 30, p3: 0 }, { version: 'v1' });
+  env.store['unotracker.v1'] = JSON.stringify({ version: 2, groups: [{ ...oldCopy, name: 'Renamed' }] });
+  env.store['unodostres.base'] = JSON.stringify({ g1: oldCopy });
+  env.store['unodostres.pending'] = '1';
+  env.store['unodostres.owner'] = 'a@b.co';
+  const t = await boot(env);
+  assert.notEqual(env.server.lastBody.sitOut, true, 'the first push from a cache the new app has not rebuilt goes through the guard');
+  assert.equal(env.server.groups[0].name, 'Renamed', 'the rename still lands');
+  assert.equal(xScores(env.server.groups).p3, null, 'the server keeps C sitting out');
+  assert.equal(xScores(t.state.groups).p3, null, 'the reply puts the null back in this device\'s copy');
+  assert.equal(env.store['unodostres.sitoutCache'], '1', 'now rebuilt from the server copy');
+  assert.equal(t.pending, false);
+
+  // From here on, the marker goes up, and a null sent on purpose is kept.
+  t.state.groups[0].games.find((g) => g.id === 'x').scores.p1 = null; t.save(); await settle(env);
+  assert.equal(env.server.lastBody.sitOut, true);
+  assert.deepEqual(xScores(env.server.groups), { p1: null, p2: 30, p3: null });
+});
+
+test('an edit made before the first pull lands goes through the guard', async () => {
+  const env = makeEnv();
+  env.server.groups = [trio({ p1: 0, p2: 30, p3: null }, { version: 'v1' })];
+  env.server.clock = 1;
+  const oldCopy = trio({ p1: 0, p2: 30, p3: 0 }, { version: 'v1' });
+  env.store['unotracker.v1'] = JSON.stringify({ version: 2, groups: [oldCopy] });
+  env.store['unodostres.base'] = JSON.stringify({ g1: oldCopy });
+  env.store['unodostres.owner'] = 'a@b.co';
+  const realFetch = env.ctx.fetch; let failGet = true;
+  env.ctx.fetch = async (p, o) => (p === '/api/groups' && failGet && ((o && o.method) || 'GET') === 'GET' ? Promise.reject(new Error('offline')) : realFetch(p, o));
+  const t = await boot(env);
+  assert.equal(env.store['unodostres.sitoutCache'], undefined, 'the first pull never landed');
+  t.state.groups[0].name = 'Renamed'; t.save();
+  failGet = false; await settle(env);
+  assert.notEqual(env.server.lastBody.sitOut, true);
+  assert.equal(env.server.groups[0].name, 'Renamed');
+  assert.equal(xScores(env.server.groups).p3, null);
+});
+
+test('a fully synced new client sends the marker', async () => {
+  const env = makeEnv();
+  env.server.groups = [trio({ p1: 0, p2: 30, p3: null })];
+  const t = await boot(env);
+  assert.equal(env.store['unodostres.sitoutCache'], '1', 'the first pull rebuilt the cache');
+  assert.equal(xScores(t.state.groups).p3, null);
+  // Unmarking C to a real 0 on purpose: the marker tells the server to take it as sent.
+  xScores(t.state.groups).p3 = 0; t.save(); await settle(env);
+  assert.equal(env.server.lastBody.sitOut, true);
+  assert.equal(xScores(env.server.groups).p3, 0);
+  // A reload keeps the flag.
+  const env2 = makeEnv(); Object.assign(env2.store, env.store); env2.server.groups = env.server.groups;
+  const t2 = await boot(env2);
+  t2.state.groups[0].name = 'Again'; t2.save(); await settle(env2);
+  assert.equal(env2.server.lastBody.sitOut, true);
+});
+
+test('signing out or switching accounts clears the flag, so the next account starts guarded', async () => {
+  // Sign out.
+  { const env = makeEnv(); env.server.groups = [trio({ p1: 0, p2: 30, p3: null })]; const t = await boot(env);
+    assert.equal(env.store['unodostres.sitoutCache'], '1');
+    t.signOutLocal();
+    assert.equal(env.store['unodostres.sitoutCache'], undefined); }
+  // Switch account: another account's edits, set aside earlier, come back and go up through the guard.
+  { const env = makeEnv(); env.server.groups = [trio({ p1: 0, p2: 30, p3: null }, { version: 'v1' })]; env.server.clock = 1;
+    const setAside = trio({ p1: 0, p2: 30, p3: 0 }, { name: 'From before', version: 'v1' });
+    Object.assign(env.store, {
+      'unodostres.sitoutCache': '1', 'unodostres.owner': 'a@b.co', 'unodostres.email': 'other@b.co',
+      'unotracker.v1': JSON.stringify({ version: 2, groups: [] }),
+      'unodostres.unsynced:other@b.co': JSON.stringify({ state: { version: 2, groups: [setAside] }, deletedIds: [] }),
+    });
+    env.ctx.fetch = ((f) => async (p, o) => p === '/api/auth/me' ? ({ ok: true, status: 200, json: async () => ({ email: 'other@b.co' }) }) : f(p, o))(env.ctx.fetch);
+    vm.createContext(env.ctx); vm.runInContext(src, env.ctx); for (let i = 0; i < 10; i++) await tick();
+    assert.notEqual(env.server.lastBody.sitOut, true, 'the restored copy is pushed without the marker');
+    assert.equal(env.server.groups[0].name, 'From before');
+    assert.equal(xScores(env.server.groups).p3, null); }
+});
+
+test('restoring a backup from the old app pushes through the guard', async () => {
+  const env = makeEnv();
+  env.server.groups = [trio({ p1: 0, p2: 30, p3: null })];
+  const t = await boot(env);
+  assert.equal(env.store['unodostres.sitoutCache'], '1');
+  // The old app's export has 0 where the server has null.
+  const backup = { version: 2, groups: [trio({ p1: 0, p2: 30, p3: 0 }, { name: 'Restored' })] };
+  t.importBackup(backup);
+  assert.equal(env.store['unodostres.sitoutCache'], undefined, 'the import clears the flag');
+  await settle(env);
+  assert.notEqual(env.server.lastBody.sitOut, true);
+  assert.equal(env.server.groups[0].name, 'Restored');
+  assert.equal(xScores(env.server.groups).p3, null, 'the sat-out mark survives the import');
+  assert.equal(env.store['unodostres.sitoutCache'], '1', 'and the reply rebuilds the cache');
 });

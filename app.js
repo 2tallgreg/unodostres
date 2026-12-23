@@ -17,6 +17,11 @@
   // The last copy of each group this device got from the server: the common starting point when
   // someone else's save lands on the same group before ours does.
   const BASE_KEY = "unodostres.base";
+  // Set once this device's cache has been rebuilt from a server copy by an app that keeps sat-out
+  // marks. An app from before sitting out stored each null score as 0, in the cache and the bases,
+  // under these same keys. Until the cache is rebuilt, a push may still carry those 0s, so it goes
+  // without `sitOut: true` and the server puts its nulls back (keepSitOuts in api/_lib/validate.js).
+  const SITOUT_KEY = "unodostres.sitoutCache";
   const UNO_COLORS = ["#e1543f", "#e8b13a", "#6aa55a", "#3f93a6"];
   const GAME_TYPES = {
     uno: {
@@ -193,6 +198,15 @@
   let tooLargeShown = false;
   let editSeq = 0;
   let pending = localStorage.getItem(PENDING_KEY) === "1";
+  let sitoutCache = localStorage.getItem(SITOUT_KEY) === "1";
+
+  function setSitoutCache(v) {
+    sitoutCache = v;
+    try {
+      if (v) localStorage.setItem(SITOUT_KEY, "1");
+      else localStorage.removeItem(SITOUT_KEY);
+    } catch {}
+  }
 
   function setPending(v) {
     pending = v;
@@ -282,6 +296,8 @@
     state = normalizeState({ ...state, groups: Array.isArray(groups) ? groups : [] });
     rememberBases(state.groups);
     cacheLocal();
+    // The whole cache and every base are now the server's copy, nulls included.
+    setSitoutCache(true);
   }
 
   // Three-way merge of one group: what this device started from (base), what it has now (mine) and
@@ -373,7 +389,7 @@
         method: "POST",
         // Only groups this device changed (or has never synced) go up, so a long history isn't
         // resent on every save.
-        body: { groups: changedGroups(), deletedIds: sentDeleted, merge: true, sitOut: true },
+        body: { groups: changedGroups(), deletedIds: sentDeleted, merge: true, sitOut: sitoutCache },
       });
       deletedIds = deletedIds.filter((id) => !sentDeleted.includes(id));
       persistDeleted();
@@ -444,6 +460,7 @@
         state = { version: STATE_VERSION, groups: [] };
         deletedIds = [];
         setPending(false);
+        setSitoutCache(false);
         rememberBases([]);
         cacheLocal();
         persistDeleted();
@@ -454,6 +471,8 @@
         state = normalizeState(parsed.state);
         deletedIds = Array.isArray(parsed.deletedIds) ? parsed.deletedIds : [];
         setPending(true);
+        // A copy set aside earlier may have been saved by the old app, with 0 for each sitter.
+        setSitoutCache(false);
         cacheLocal();
         persistDeleted();
         localStorage.removeItem(BACKUP_PREFIX + email);
@@ -1873,14 +1892,7 @@
                 } catch {}
               }
               try { await Auth.logout(); } catch (e) {}
-              setSession(null);
-              setPending(false);
-              rememberBases([]);
-              try { localStorage.removeItem(OWNER_KEY); } catch {}
-              state = { version: STATE_VERSION, groups: [] };
-              deletedIds = [];
-              cacheLocal();
-              persistDeleted();
+              signOutLocal();
               closeSheet();
               go("#/");
               renderAuth();
@@ -1890,6 +1902,20 @@
         });
       }
     );
+  }
+
+  // Clears this device's copy after logging out, so the next account starts from nothing and its
+  // first push goes through the server's sat-out guard.
+  function signOutLocal() {
+    setSession(null);
+    setPending(false);
+    setSitoutCache(false);
+    rememberBases([]);
+    try { localStorage.removeItem(OWNER_KEY); } catch {}
+    state = { version: STATE_VERSION, groups: [] };
+    deletedIds = [];
+    cacheLocal();
+    persistDeleted();
   }
 
   function exportData() {
@@ -1939,6 +1965,16 @@
     return normalizeState({ ...current, groups: [...current.groups.filter((g) => !ids.has(g.id)), ...incoming] });
   }
 
+  // A backup exported by the app from before sitting out has 0 where each sitter's null was. Its
+  // push goes without `sitOut: true`, so the server keeps the nulls it has; the reply rebuilds the
+  // cache and the marker comes back.
+  function importBackup(data) {
+    state = mergeImport(state, data);
+    deletedIds = deletedIds.filter((id) => !data.groups.some((g) => g.id === id));
+    setSitoutCache(false);
+    save(state);
+  }
+
   function confirmReplace(data) {
     openSheet(
       `
@@ -1953,9 +1989,7 @@
     `,
       (sheet) => {
         sheet.querySelector("[data-confirm]").addEventListener("click", () => {
-          state = mergeImport(state, data);
-          deletedIds = deletedIds.filter((id) => !data.groups.some((g) => g.id === id));
-          save(state);
+          importBackup(data);
           closeSheet();
           go("#/");
           toast("Backup imported");

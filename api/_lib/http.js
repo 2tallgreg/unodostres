@@ -7,7 +7,15 @@ export class HttpError extends Error {
   }
 }
 
-export async function readJson(req, { maxBytes = 250000 } = {}) {
+// Reads the body as JSON. A body that parses to something other than an object (null, a number,
+// a string, an array) is refused with a 400, so a handler can read fields off it without crashing.
+export async function readJson(req, opts) {
+  const body = await parseJson(req, opts);
+  if (!body || typeof body !== "object" || Array.isArray(body)) throw new HttpError(400, "Send a JSON object.");
+  return body;
+}
+
+async function parseJson(req, { maxBytes = 250000 } = {}) {
   // Only the app's own JSON requests are read. A cross-site form can't send this content type,
   // so it can't log a browser in to someone else's account or push data on a user's behalf.
   const type = String((req.headers && req.headers["content-type"]) || "").toLowerCase();
