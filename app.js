@@ -101,6 +101,7 @@
             };
             // A player added to an existing group only takes part in games from that day on.
             if (p && /^\d{4}-\d{2}-\d{2}$/.test(String(p.since || ""))) player.since = String(p.since);
+            if (player.since && isStamp(p.sinceAt)) player.sinceAt = p.sinceAt;
             return player;
           })
           .filter((p, index, arr) => p.name && arr.findIndex((x) => x.id === p.id) === index)
@@ -118,11 +119,12 @@
                 : todayISO(),
               gameType: normalizeGameType((game && game.gameType) || type),
               scores: normalizeScores(rawScores, players),
+              ...(game && isStamp(game.at) ? { at: game.at } : {}),
             };
           })
           .filter((game, index, arr) => arr.findIndex((x) => x.id === game.id) === index)
           // Oldest first, then keep the newest 2,000, so a long history drops its oldest game.
-          .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0))
+          .sort(byPlayed)
           .slice(-2000)
       : [];
     const target = normalizeScore(group && group.target) || null;
@@ -136,7 +138,7 @@
       gameType: type,
       target,
       players,
-      games: games.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0)),
+      games: games.sort(byPlayed),
       members,
     };
   }
@@ -524,8 +526,25 @@
 
   // Cumulative totals + win counts for a group.
   // Whether a player was part of a game: everyone, except a player added later, for earlier games.
+  // When a game was added or a player joined, in milliseconds. Older saves have neither.
+  function isStamp(v) {
+    return Number.isInteger(v) && v > 0 && v < 1e14;
+  }
+
+  // Games in the order they were played: by date, then by when each was added on that date,
+  // so a sync that merges two devices' games keeps the same order everywhere.
+  function byPlayed(a, b) {
+    if (a.date !== b.date) return a.date < b.date ? -1 : 1;
+    return (a.at || 0) - (b.at || 0);
+  }
+
+  // A player added to a group with games only counts from when they joined. With both times
+  // known that is exact, so someone added during tonight's play doesn't share tonight's earlier
+  // games; with older data it falls back to the day they joined.
   function playedIn(p, game) {
-    return !p.since || game.date >= p.since;
+    if (!p.since) return true;
+    if (isStamp(p.sinceAt) && isStamp(game.at)) return game.at >= p.sinceAt;
+    return game.date >= p.since;
   }
 
   function standings(group, games = group.games) {
@@ -567,14 +586,25 @@
   // match they started late (or never played) by sitting at 0.
   function matches(group) {
     const target = group.target > 0 ? group.target : 0;
-    const roster = (date) => group.players.filter((p) => !p.since || p.since <= date);
+    // Who plays a match: everyone who had joined by its first game. If that leaves fewer than
+    // two (say the original players were all removed), it's whoever played that first game.
+    const roster = (game) => {
+      const joined = group.players.filter((p) => playedIn(p, game));
+      return joined.length >= 2 || !game.scores ? joined : group.players.filter((p) => p.id in game.scores);
+    };
     const done = [];
     let start = 0;
     let players = null;
     if (target) {
       const totals = {};
       group.games.forEach((game, i) => {
-        if (!players) players = roster(game.date);
+        if (!players) players = roster(game);
+        if (players.length < 2) {
+          // Nobody to play a match against: leave this game out of the matches.
+          start = i + 1;
+          players = null;
+          return;
+        }
         let over = false;
         for (const p of players) {
           totals[p.id] = (totals[p.id] || 0) + Number(game.scores[p.id] || 0);
@@ -591,7 +621,7 @@
       });
     }
     const games = group.games.slice(start);
-    const inPlay = target ? players || roster(todayISO()) : group.players;
+    const inPlay = target ? players || roster({ date: todayISO(), at: Date.now() }) : group.players;
     const waiting = group.players.filter((p) => !inPlay.includes(p));
     const matchWins = {};
     for (const m of done) for (const id of m.winners) matchWins[id] = (matchWins[id] || 0) + 1;
@@ -1079,9 +1109,9 @@
             existing.date = newDate;
             existing.gameType = normalizeGameType(existing.gameType || group.gameType);
           } else {
-            group.games.push({ id: uid(), date: newDate, gameType: normalizeGameType(group.gameType), scores: newScores });
+            group.games.push({ id: uid(), date: newDate, gameType: normalizeGameType(group.gameType), scores: newScores, at: Date.now() });
           }
-          group.games.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+          group.games.sort(byPlayed);
           save(state);
           closeSheet();
           render();
@@ -1367,7 +1397,11 @@
           const v = playerInput.value.trim();
           if (!v) return;
           // Joining an existing group: earlier games don't count for or against the new player.
-          players.push(group && group.games.length ? { id: uid(), name: v, since: todayISO() } : { id: uid(), name: v });
+          players.push(
+            group && group.games.length
+              ? { id: uid(), name: v, since: todayISO(), sinceAt: Date.now() }
+              : { id: uid(), name: v }
+          );
           playerInput.value = "";
           playerInput.focus();
           renderPlayers(sheet);
