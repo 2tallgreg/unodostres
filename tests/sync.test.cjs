@@ -62,6 +62,7 @@ function makeEnv(shared) {
       return { ok: false, status: 404, json: async () => ({}) };
     },
   };
+  ctx.history = { replaceState(_s, _t, hash) { ctx.location.hash = hash; } };
   ctx.window = { addEventListener(t, f){ (listeners['w'+t] ||= []).push(f); }, scrollTo(){}, location: ctx.location };
   ctx.globalThis = ctx;
   return { ctx, store, server, listeners, timers, async runTimers() { for (const t of timers.splice(0)) if (t.f) await t.f(); } };
@@ -914,9 +915,18 @@ test('rivalry page: reached from the board, any pair, and plain about few or no 
   assert.doesNotMatch(html, /came out ahead in the last/, 'one game is not a run');
   assert.doesNotMatch(html, /Matches won/, 'no matches without a game-over score');
 
+  // The pair goes into the address, so a sync that reorders the board doesn't change who's shown.
+  assert.equal(env.ctx.location.hash, t.rivalryHash('g/1', 'a', 'b'));
+  t.state.groups = [t.normalizeGroup({ ...grp, games: [...grp.games, g('3', { a: 90, b: 95, c: 0 })] })];
+  assert.deepEqual(t.board(t.state.groups[0]).rows.map((r) => r.id).slice(0, 2), ['d', 'c']);
+  t.render({ scroll: false });
+  assert.match(t.app.innerHTML, /<option value="a" selected>Ann<[\s\S]*<option value="b" selected>/);
+  assert.match(t.app.innerHTML, /<option value="b" disabled>/, 'the other side cannot be picked twice');
+  t.state.groups = [grp];
+
   html = show(t.rivalryHash('g/1', 'a', 'c'));
   assert.match(html, /Ann and Cy haven't played the same game yet/);
-  assert.match(html, /2 games left out because one of them sat out/);
+  assert.match(html, /2 games left out because one or both of them sat out/);
   assert.match(show(t.rivalryHash('g/1', 'a', 'd')), /starts with the next game they both play/);
   // A pair that's gone, or the same player twice, falls back rather than failing.
   for (const [x, y] of [['a', 'gone'], ['a', 'a']]) assert.deepEqual(t.rivalPair(grp, x, y).map((p) => p.id), ['a', 'b']);
@@ -928,7 +938,7 @@ test('rivalry page: reached from the board, any pair, and plain about few or no 
   assert.doesNotMatch(html, /<select/);
   assert.match(html, /Ann leads by 1</);
   assert.match(html, /From the one game they both played/);
-  assert.doesNotMatch(html, /Beat the whole table/);
+  assert.doesNotMatch(html, /Games won in the group/);
   t.state.groups = [t.normalizeGroup({ ...two, games: Array.from({ length: 12 }, (_, i) => ({ ...g('n' + i, { a: 0, b: i + 1 }), at: i + 1 })) })];
   html = show('#/g/g2/vs');
   assert.equal((html.match(/class="game-row still"/g) || []).length, 10);

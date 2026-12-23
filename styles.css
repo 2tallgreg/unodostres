@@ -70,6 +70,7 @@ html, body {
   font-size: 13px;
   font-weight: 650;
   margin-top: 1px;
+  overflow-wrap: anywhere;
 }
 .topbar .title .accent { color: var(--accent); }
 
@@ -696,6 +697,10 @@ input[type="number"] { font-variant-numeric: tabular-nums; }
 .rival-table tbody td.better { color: var(--accent); font-weight: 800; }
 .rival-table tbody th { color: var(--muted); font-size: 14px; font-weight: 600; }
 .rival-table thead th { font-size: 14px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rival-card .hint { margin-top: 10px; }
+/* The last leaderboard row already draws the line above the link. */
+.lb-row + .rivalry-link { border-top: none; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 /* A game shown for reading only; editing stays in the group's history. */
 .game-row.still { cursor: default; }
 .game-row.still:active { background: none; }
