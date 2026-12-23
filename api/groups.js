@@ -8,7 +8,7 @@
 import { db, ensureSchema } from "./_lib/store.js";
 import { getUser } from "./_lib/auth.js";
 import { readJson, send, errorMessage } from "./_lib/http.js";
-import { normDeletedIds, normGroups, normMembers, normVersions } from "./_lib/validate.js";
+import { keepSitOuts, normDeletedIds, normGroups, normMembers, normVersions } from "./_lib/validate.js";
 
 const MAX_OWNED = 200;
 
@@ -48,6 +48,8 @@ export default async function handler(req, res) {
       // Only an app that knows how to merge asks for version checks; a tab still running the older
       // app would otherwise have its conflicting saves skipped without noticing.
       const versions = body.merge === true ? normVersions(body.groups) : new Map();
+      // Only an app that knows about sitting out sends null scores on purpose; see keepSitOuts.
+      const knowsSitOut = body.sitOut === true;
       const conflicts = [];
 
       // Only an owner may delete a group outright. A member "deleting" a shared group is leaving it:
@@ -101,7 +103,7 @@ export default async function handler(req, res) {
         if (!isOwner && !isMember) continue; // no access — never hijack an id
 
         // Owners control sharing/roster; members may edit games but not the member list.
-        const data = { ...g };
+        const data = { ...(knowsSitOut ? g : keepSitOuts(g, stored)) };
         delete data.ownerEmail;
         delete data.isOwner;
         data.members = isOwner ? normMembers(g.members) : normMembers(stored.members);

@@ -133,6 +133,37 @@ export function normVersions(arr) {
   return out;
 }
 
+// An app from before sitting out reads a null score as 0, and saves the whole group on any change,
+// even a rename, so it would turn every sat-out mark into a 0 and make each sitter that game's
+// winner. Apps that know about sitting out say so with `sitOut: true` on the push. For a push
+// without it, a 0 for a player in a game where the stored copy has null is taken as that old app's
+// misreading, and the null is kept. Any other score it sends is taken as typed.
+export function keepSitOuts(incoming, stored) {
+  if (!incoming || !stored || !Array.isArray(stored.games) || !Array.isArray(incoming.games)) return incoming;
+  const sat = new Map();
+  for (const game of stored.games) {
+    if (!game || !game.scores || typeof game.scores !== "object") continue;
+    const ids = Object.keys(game.scores).filter((pid) => game.scores[pid] === null);
+    if (ids.length) sat.set(game.id, ids);
+  }
+  if (!sat.size) return incoming;
+  return {
+    ...incoming,
+    games: incoming.games.map((game) => {
+      const ids = sat.get(game.id);
+      if (!ids) return game;
+      let scores = game.scores;
+      for (const pid of ids) {
+        if (scores[pid] === 0) {
+          if (scores === game.scores) scores = { ...scores };
+          scores[pid] = null;
+        }
+      }
+      return scores === game.scores ? game : { ...game, scores };
+    }),
+  };
+}
+
 export function normGroups(arr) {
   if (!Array.isArray(arr)) return [];
   return arr.map(normGroup).filter((g) => g && g.id).slice(0, 100);

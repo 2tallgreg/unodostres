@@ -39,6 +39,7 @@ function makeEnv(shared) {
         server.posts++;
         if (server.fail) return { ok: false, status: 500, json: async () => ({ error: 'x' }) };
         const body = JSON.parse(opts.body);
+        server.lastBody = body;
         // Like api/groups.js: a group pushed from an older version is a conflict, not an overwrite.
         const conflicts = [];
         const strip = ({ version, ownerEmail, isOwner, ...rest }) => rest;
@@ -548,6 +549,7 @@ test('a sat-out mark survives sync, a two-device merge and a backup', async () =
   { const env = makeEnv(); env.server.groups = [group([game('x')])]; const t = await boot(env);
     t.state.groups[0].games.push(sat({ p1: 12, p2: null })); t.save(); await t.pushNow(); for (let i = 0; i < 5; i++) await tick();
     assert.equal(env.server.groups[0].games.find((x) => x.id === 's').scores.p2, null, 'the server copy keeps null');
+    assert.equal(env.server.lastBody.sitOut, true, 'the push says this app knows about sitting out, so the server keeps its nulls as sent');
     await t.pull();
     assert.deepEqual(t.state.groups[0].games.find((x) => x.id === 's').scores, { p1: 12, p2: null }); }
   // One device marks B as sitting out game x while the other adds a game: both edits are kept.

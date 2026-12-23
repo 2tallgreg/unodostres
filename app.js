@@ -373,7 +373,7 @@
         method: "POST",
         // Only groups this device changed (or has never synced) go up, so a long history isn't
         // resent on every save.
-        body: { groups: changedGroups(), deletedIds: sentDeleted, merge: true },
+        body: { groups: changedGroups(), deletedIds: sentDeleted, merge: true, sitOut: true },
       });
       deletedIds = deletedIds.filter((id) => !sentDeleted.includes(id));
       persistDeleted();
