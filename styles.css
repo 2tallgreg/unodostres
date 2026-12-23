@@ -47,7 +47,7 @@ html, body {
   align-items: center;
   gap: 10px;
   margin-bottom: 18px;
-  min-height: 38px;
+  min-height: 44px;
 }
 .topbar .title {
   font-family: var(--font-display);
@@ -109,10 +109,10 @@ html, body {
   border: none;
   background: var(--surface-2);
   color: var(--text);
-  width: 38px;
-  height: 38px;
+  width: 44px;
+  height: 44px;
   border-radius: 50%;
-  font-size: 18px;
+  font-size: 20px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -196,8 +196,8 @@ html, body {
   color: var(--on-accent);
 }
 .group-row .meta { flex: 1; min-width: 0; }
-.group-row .meta .name { font-weight: 700; font-size: 18px; }
-.group-row .meta .sub { color: var(--muted); font-size: 14px; margin-top: 2px; }
+.group-row .meta .name { font-weight: 700; font-size: 18px; overflow-wrap: anywhere; }
+.group-row .meta .sub { color: var(--muted); font-size: 14px; margin-top: 2px; overflow-wrap: anywhere; }
 .group-row .chev { color: var(--muted); font-size: 22px; }
 .game-type-pill {
   display: inline-block;
@@ -237,10 +237,10 @@ html, body {
   margin: 12px 16px 4px;
 }
 .target-fill { height: 100%; background: var(--accent); border-radius: 6px; transition: width 0.3s; }
-.target-note { color: var(--muted); font-size: 13px; padding: 0 16px 14px; }
+.target-note { color: var(--muted); font-size: 13px; padding: 0 16px 14px; overflow-wrap: anywhere; }
 .target-note.win { color: var(--green); font-weight: 700; }
 .target-note + .target-note { margin-top: -8px; }
-.match-end { color: var(--muted); font-size: 12px; font-weight: 700; letter-spacing: .02em; padding: 10px 16px 4px; }
+.match-end { color: var(--muted); font-size: 12px; font-weight: 700; letter-spacing: .02em; padding: 10px 16px 4px; overflow-wrap: anywhere; }
 
 /* ---------- Game history ---------- */
 .game-row {
@@ -261,7 +261,7 @@ html, body {
   font-weight: 800;
   line-height: 1.1;
 }
-.game-scores { flex: 1; min-width: 0; font-size: 15px; }
+.game-scores { flex: 1; min-width: 0; font-size: 15px; overflow-wrap: anywhere; }
 .game-scores .winner { font-weight: 700; }
 .game-scores .winner .pts { color: var(--accent); }
 .game-scores .sep { color: var(--muted); margin: 0 6px; }
@@ -321,7 +321,7 @@ input[type="number"] { font-variant-numeric: tabular-nums; }
   border-bottom: 1px solid var(--border);
 }
 .score-input-row:last-of-type { border-bottom: none; }
-.score-input-row .pname { flex: 1; font-weight: 650; min-width: 0; }
+.score-input-row .pname { flex: 1; font-weight: 650; min-width: 0; overflow-wrap: anywhere; }
 .score-input-row input[type="number"] { width: 96px; text-align: right; }
 
 .player-chip {
@@ -334,17 +334,25 @@ input[type="number"] { font-variant-numeric: tabular-nums; }
   padding: 8px 8px 8px 14px;
   margin: 0 8px 8px 0;
   font-weight: 600;
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 .player-chip .x {
-  width: 22px; height: 22px;
+  position: relative;
+  flex: 0 0 auto;
+  width: 26px; height: 26px;
   border-radius: 50%;
   background: var(--surface-3);
   display: inline-flex; align-items: center; justify-content: center;
   font-size: 14px; color: var(--muted); cursor: pointer;
 }
+/* The ✕ looks small but takes a 44px tap. */
+.player-chip .x::after { content: ""; position: absolute; inset: -9px; }
 
 .add-player-inline { display: flex; gap: 8px; margin-top: 4px; }
-.add-player-inline input { flex: 1; }
+.add-player-inline input { flex: 1; min-width: 0; }
+.player-edit { margin: 0 0 8px; }
+.player-edit .rm-btn { flex: 0 0 auto; min-width: 48px; padding: 13px 14px; color: var(--muted); }
 
 /* ---------- FAB ---------- */
 .fab {
@@ -399,9 +407,9 @@ input[type="number"] { font-variant-numeric: tabular-nums; }
   background: var(--surface-3);
   margin: 4px auto 14px;
 }
-.sheet h2 { margin: 0 0 16px; font-size: 22px; font-weight: 800; }
+.sheet h2 { margin: 0 0 16px; font-size: 22px; font-weight: 800; overflow-wrap: anywhere; }
 .sheet .actions { display: flex; gap: 10px; margin-top: 18px; }
-.sheet .actions .btn { flex: 1; }
+.sheet .actions .btn { flex: 1; min-width: 0; padding-left: 10px; padding-right: 10px; }
 
 .menu-item {
   display: flex;
@@ -431,9 +439,10 @@ input[type="number"] { font-variant-numeric: tabular-nums; }
   animation: fade 0.18s ease;
   max-width: 90vw;
   text-align: center;
+  overflow-wrap: anywhere;
 }
 
-.hint { color: var(--muted); font-size: 14px; margin: 6px 2px 0; }
+.hint { color: var(--muted); font-size: 14px; margin: 6px 2px 0; overflow-wrap: anywhere; }
 .hint strong { color: var(--text); }
 .row-between { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 
@@ -552,7 +561,7 @@ input[type="number"] { font-variant-numeric: tabular-nums; }
   font-family: inherit;
   font-size: 15px;
   font-weight: 700;
-  padding: 9px 0;
+  padding: 12px 0;
   border-radius: 9px;
   cursor: pointer;
   transition: background 0.15s, color 0.15s;
