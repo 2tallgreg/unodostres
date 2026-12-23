@@ -1,7 +1,7 @@
 // Drives app.js's sync code in a bare VM with a fake DOM and an in-memory server.
 const fs = require('fs'), vm = require('vm'), assert = require('assert'), path = require('path'), test = require('node:test');
 const src = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8').replace(/\n  boot\(\);\n\}\)\(\);\s*$/, `
-  globalThis.__t = { get state(){return state}, set state(v){state=v}, save, pushNow, pull, get pending(){return pending}, loadAccountData, matches, board, renderGroup, renderHome, get app(){return app} };
+  globalThis.__t = { get state(){return state}, set state(v){state=v}, save, pushNow, pull, get pending(){return pending}, loadAccountData, matches, board, renderGroup, renderHome, normalizeGroup, mergeGroup, get app(){return app} };
   boot();
 })();`);
 if (!src.includes('__t')) throw new Error('inject failed');
@@ -195,4 +195,38 @@ test('a game-over score splits the tally into matches', async () => {
   // Games won on the board stays the all-time count.
   t.renderGroup(grp);
   assert.match(t.app.innerHTML, /2 games won · 1 match</, 'A won games 1 and 3 across both matches');
+});
+
+test('match rosters follow the moment a player joined, and same-day games keep the order they were added', async () => {
+  const env = makeEnv(); const t = await boot(env);
+  const day = '2026-12-22';
+  const g = (id, at, scores) => ({ id, date: day, gameType: 'uno', at, scores });
+  // A and B play three games tonight; C is added after game 3 and plays game 4, which ends match 1.
+  const grp = t.normalizeGroup({ id: 'g', name: 'G', target: 100, members: [],
+    players: [{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }, { id: 'c', name: 'C', since: day, sinceAt: 3500 }],
+    games: [g('1', 1000, { a: 30, b: 0 }), g('2', 2000, { a: 0, b: 40 }), g('3', 3000, { a: 20, b: 30 }), g('4', 4000, { a: 60, b: 0, c: 5 })] });
+  assert.equal(grp.players[2].sinceAt, 3500, 'join time is kept');
+  let m = t.matches(grp);
+  assert.deepEqual(m.done[0].rows.map((r) => r.id).sort(), ['a', 'b'], 'C, added mid-evening, is not in match 1');
+  assert.deepEqual(m.done[0].winners, ['b']);
+
+  // Games added on two devices for the same date sort by when they were added, whatever order a merge gives.
+  const shuffled = t.normalizeGroup({ ...grp, games: [grp.games[3], grp.games[1], grp.games[0], grp.games[2]] });
+  assert.deepEqual(shuffled.games.map((x) => x.id), ['1', '2', '3', '4']);
+  const base = t.normalizeGroup({ ...grp, games: grp.games.slice(0, 2) });
+  const mine = t.normalizeGroup({ ...grp, games: [...base.games, g('m', 5000, { a: 1, b: 2 })] });
+  const theirs = t.normalizeGroup({ ...grp, games: [...base.games, g('t', 4500, { a: 3, b: 4 })] });
+  assert.deepEqual(t.normalizeGroup(t.mergeGroup(base, mine, theirs)).games.map((x) => x.id), ['1', '2', 't', 'm']);
+  assert.deepEqual(t.normalizeGroup(t.mergeGroup(base, theirs, mine)).games.map((x) => x.id), ['1', '2', 't', 'm']);
+
+  // If every original player is removed, the players left still get matches.
+  const left = t.normalizeGroup({ id: 'g2', name: 'G2', target: 50, members: [],
+    players: [{ id: 'c', name: 'C', since: '2026-12-20' }, { id: 'd', name: 'D', since: '2026-12-21' }],
+    games: [{ id: 'x', date: '2026-12-19', gameType: 'uno', scores: { a: 1, b: 2 } },
+            { id: 'y', date: '2026-12-21', gameType: 'uno', scores: { c: 60, d: 10 } }] });
+  m = t.matches(left);
+  assert.equal(m.done.length, 1, 'C and D finish a match');
+  assert.deepEqual(m.done[0].winners, ['d']);
+  t.renderGroup(left);
+  assert.doesNotMatch(t.app.innerHTML, /join(s)? from match/);
 });

@@ -224,7 +224,7 @@ html, body {
 }
 .lb-row.leader .lb-rank { color: var(--accent); }
 .lb-name { flex: 1; font-weight: 650; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.lb-wins { color: var(--muted); font-size: 13px; font-weight: 500; }
+.lb-wins { color: var(--muted); font-size: 13px; font-weight: 500; white-space: normal; }
 .lb-score { font-variant-numeric: tabular-nums; font-weight: 800; font-size: 22px; }
 .lb-row.leader .lb-score { color: var(--accent); }
 .crown { font-size: 15px; }

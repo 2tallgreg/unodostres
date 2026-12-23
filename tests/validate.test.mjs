@@ -93,3 +93,19 @@ test("keeps the day a late player joined, and nothing malformed", () => {
   });
   assert.deepEqual(group.players, [{ id: "p1", name: "Ana" }, { id: "p2", name: "Bo", since: "2026-12-22" }, { id: "p3", name: "Cy" }]);
 });
+
+test("keeps when a game was added and when a late player joined, and orders same-day games by it", () => {
+  const group = normGroup({
+    id: "g", name: "G",
+    players: [{ id: "p1", name: "Ana" }, { id: "p2", name: "Bo", since: "2026-12-22", sinceAt: 1797900000000 }, { id: "p3", name: "Cy", sinceAt: 5 }],
+    games: [
+      { id: "b", date: "2026-12-22", at: 1797900002000, scores: {} },
+      { id: "a", date: "2026-12-22", at: 1797900001000, scores: {} },
+      { id: "c", date: "2026-12-22", at: "soon", scores: {} },
+    ],
+  });
+  assert.equal(group.players[1].sinceAt, 1797900000000);
+  assert.equal("sinceAt" in group.players[2], false, "no join time without a join day");
+  assert.deepEqual(group.games.map((g) => g.id), ["c", "a", "b"]);
+  assert.equal("at" in group.games[0], false);
+});

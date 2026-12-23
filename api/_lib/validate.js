@@ -58,6 +58,17 @@ export function normDeletedIds(arr) {
   return [...new Set(arr.map(id).filter(Boolean))].slice(0, 100);
 }
 
+// When a game was added or a player joined, in milliseconds; kept so every device orders
+// same-day games alike and knows who joined mid-evening.
+function stamp(v) {
+  return Number.isInteger(v) && v > 0 && v < 1e14;
+}
+
+function byPlayed(a, b) {
+  if (a.date !== b.date) return a.date < b.date ? -1 : 1;
+  return (a.at || 0) - (b.at || 0);
+}
+
 export function normGroup(input) {
   if (!input || typeof input !== "object") return null;
   const groupId = id(input.id);
@@ -67,6 +78,7 @@ export function normGroup(input) {
         .map((p) => {
           const player = { id: id(p && p.id), name: text(p && p.name, "Player", 80) };
           if (p && /^\d{4}-\d{2}-\d{2}$/.test(String(p.since || ""))) player.since = String(p.since);
+          if (player.since && stamp(p.sinceAt)) player.sinceAt = p.sinceAt;
           return player;
         })
         .filter((p, index, arr) => p.id && arr.findIndex((x) => x.id === p.id) === index)
@@ -85,11 +97,12 @@ export function normGroup(input) {
             date: date(game.date),
             gameType: gameType(game.gameType || type),
             scores: normScores(rawScores, players),
+            ...(stamp(game.at) ? { at: game.at } : {}),
           };
         })
         .filter(Boolean)
         .filter((game, index, arr) => game.id && arr.findIndex((x) => x.id === game.id) === index)
-        .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0))
+        .sort(byPlayed)
         .slice(-2000)
     : [];
 
@@ -99,7 +112,7 @@ export function normGroup(input) {
     gameType: type,
     target: score(input.target) || null,
     players,
-    games: games.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0)),
+    games: games.sort(byPlayed),
     members: normMembers(input.members),
   };
 }
