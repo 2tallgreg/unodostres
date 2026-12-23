@@ -154,9 +154,27 @@ use. Passwords are hashed (bcrypt); sessions are a signed, HttpOnly cookie.
 Groups are visible only to their owner and the emails they're shared with.
 Conflict handling is last-write-wins per group, which is fine for casual play.
 
+Tabs share the sign-in cookie and the offline cache. If another tab changes
+accounts, the old tab closes its score sheet and asks to reopen; its saved
+unsynced edits remain reserved for the original account. A newer client also
+sends an expected-account precondition on score sync and logout, checked
+against the session cookie before the server reads or changes groups. This
+prevents accidental stale-tab requests under the wrong account; it is not a
+replacement for server authorization or stronger email verification. Older
+cached clients continue to work without the new precondition.
+
 Email-based sharing assumes the invited person controls the email address they
 use to sign up. For public deployments, add email verification or invite tokens
 before treating that as a strong identity check.
+
+## Tests
+
+Run `npm install` and `npm test` for the local fixture and API checks. The
+account tests use an invented signed cookie and intentionally no database.
+For full phone-sized browser coverage, install Playwright and its Chromium
+browser locally, then run `REQUIRE_BROWSER=1 npm test` (set `BROWSER=webkit`
+to use an installed WebKit engine). Browser tests use a local fake account
+service only; nothing is sent to a deployed tracker.
 
 ## Project layout
 

@@ -181,6 +181,7 @@
   }
 
   let state = loadState();
+  let accountLocked = false;
   let session = localStorage.getItem(EMAIL_KEY) || null; // last-known account email
   let deletedIds = (() => {
     try {
@@ -218,6 +219,7 @@
 
   // A local change: cache immediately, then sync to the cloud (debounced).
   function save() {
+    if (!checkAccount()) return;
     editSeq += 1;
     setPending(true);
     cacheLocal();
@@ -235,7 +237,10 @@
     try {
       res = await fetch(path, {
         method: opts.method || "GET",
-        headers: opts.body ? { "Content-Type": "application/json" } : undefined,
+        headers: {
+          ...(opts.body ? { "Content-Type": "application/json" } : {}),
+          ...(opts.account ? { "X-Uno-Account": encodeURIComponent(opts.account) } : {}),
+        },
         body: opts.body ? JSON.stringify(opts.body) : undefined,
         credentials: "same-origin",
         signal: controller ? controller.signal : undefined,
@@ -251,6 +256,7 @@
       const err = new Error((data && data.error) || `Request failed (${res.status})`);
       err.status = res.status;
       err.fromServer = !!(data && data.error);
+      err.code = data && data.code;
       throw err;
     }
     return data;
@@ -260,13 +266,90 @@
     me: () => api("/api/auth/me"),
     login: (email, password) => api("/api/auth/login", { method: "POST", body: { email, password } }),
     signup: (email, password) => api("/api/auth/signup", { method: "POST", body: { email, password } }),
-    logout: () => api("/api/auth/logout", { method: "POST" }),
+    logout: (email) => api("/api/auth/logout", { method: "POST", account: email }),
   };
 
   function setSession(email) {
     session = email || null;
     if (email) localStorage.setItem(EMAIL_KEY, email);
     else localStorage.removeItem(EMAIL_KEY);
+  }
+
+  // A cookie and the offline cache are shared by the browser's tabs. An old
+  // tab must not rewrite a new account's cache or send its old score sheet.
+  function lockAccount() {
+    if (accountLocked) return;
+    accountLocked = true;
+    clearTimeout(pushTimer);
+    pushAgain = false;
+    closeSheet();
+    state = { version: STATE_VERSION, groups: [] };
+    bases = {};
+    deletedIds = [];
+    // Do not clear shared storage here: the other tab now owns it, and any
+    // previous pending edits belong to the account-scoped backup.
+    app.innerHTML = `<div class="auth"><div class="card auth-card">
+      <h2>Account changed</h2>
+      <p role="status">The account changed in another tab. Reopen this tab to continue.</p>
+      <button type="button" class="btn primary block" data-reopen-account>Reopen tab</button>
+    </div></div>`;
+    document.querySelectorAll(".toast").forEach((toast) => toast.remove());
+    app.querySelector("[data-reopen-account]")?.focus();
+  }
+
+  function checkAccount() {
+    if (accountLocked) return false;
+    if (!session) return true;
+    const email = localStorage.getItem(EMAIL_KEY);
+    const owner = localStorage.getItem(OWNER_KEY);
+    if (email !== session || (owner && owner !== session)) {
+      lockAccount();
+      return false;
+    }
+    return true;
+  }
+
+  function accountError(err) {
+    if (err && err.code === "account_changed") {
+      lockAccount();
+      return true;
+    }
+    return !checkAccount();
+  }
+
+  function accountSnapshot() {
+    return JSON.stringify([localStorage.getItem(EMAIL_KEY), localStorage.getItem(OWNER_KEY)]);
+  }
+
+  window.addEventListener("storage", (event) => {
+    if (event.key === null || event.key === EMAIL_KEY || event.key === OWNER_KEY) checkAccount();
+  });
+
+  // Storage events can be delayed while a tab sleeps. Check before any stale
+  // score, export, keyboard or menu action gets to its handler as well.
+  for (const type of ["click", "keydown", "change"]) {
+    document.addEventListener(type, (event) => {
+      if (accountLocked && event.target.closest?.("[data-reopen-account]")) {
+        if (type === "click") window.location.reload();
+        return;
+      }
+      if (!checkAccount()) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+    }, true);
+  }
+
+  // Preserve the latest persisted edits, not a different tab's older memory.
+  // This also retains a deletion-only queue when leaving the last group.
+  function backupCachedEdits(email, legacyOwner = null) {
+    if ((localStorage.getItem(OWNER_KEY) || legacyOwner) !== email ||
+        localStorage.getItem(PENDING_KEY) !== "1") return;
+    try {
+      const cached = loadState();
+      const deleted = JSON.parse(localStorage.getItem(DEL_KEY) || "[]");
+      localStorage.setItem(BACKUP_PREFIX + email, JSON.stringify({ state: cached, deletedIds: deleted }));
+    } catch {}
   }
 
   function persistDeleted() {
@@ -359,6 +442,7 @@
   }
 
   function schedulePush(delay = 800) {
+    if (!checkAccount()) return;
     persistDeleted();
     if (!session) return; // signed out → local cache only
     clearTimeout(pushTimer);
@@ -374,7 +458,8 @@
   }
 
   async function pushNow() {
-    if (!session) return;
+    if (!session || !checkAccount()) return;
+    const account = session;
     if (syncing) {
       // A change landed mid-push: send it once this push finishes instead of dropping it.
       pushAgain = true;
@@ -387,10 +472,12 @@
     try {
       const resp = await api("/api/groups", {
         method: "POST",
+        account,
         // Only groups this device changed (or has never synced) go up, so a long history isn't
         // resent on every save.
         body: { groups: changedGroups(), deletedIds: sentDeleted, merge: true, sitOut: sitoutCache },
       });
+      if (session !== account || !checkAccount()) return;
       deletedIds = deletedIds.filter((id) => !sentDeleted.includes(id));
       persistDeleted();
       setOnline(true);
@@ -410,6 +497,7 @@
         pushAgain = true; // newer edits than this push carried: keep them and send them next
       }
     } catch (err) {
+      if (session !== account || accountError(err)) return;
       if (err.status === 401) handleSignedOut();
       else if (err.status === 413) {
         // Not a connection problem: retrying sends the same too-large save. Say so once; the
@@ -430,18 +518,21 @@
   }
 
   async function pull() {
-    if (!session) return;
+    if (!session || !checkAccount()) return;
+    const account = session;
     // Unsynced edits go up first; the push brings the server's copy back down with them.
     if (pending || syncing) {
       if (!syncing) await pushNow();
       return;
     }
     try {
-      const resp = await api("/api/groups");
+      const resp = await api("/api/groups", { account });
+      if (session !== account || !checkAccount()) return;
       setOnline(true);
       if (pending || syncing) return; // an edit landed while this pull was in flight
       if (resp && resp.groups && !modalOpen()) adoptServer(resp.groups);
     } catch (err) {
+      if (session !== account || accountError(err)) return;
       if (err.status === 401) handleSignedOut();
       else setOnline(false);
     }
@@ -450,13 +541,14 @@
   // The local copy belongs to one account. If a different account signs in on this device, the
   // previous account's unsynced edits are set aside under its own key rather than pushed into the
   // new account, and come back when that account signs in again.
-  function claimLocalFor(email) {
-    const owner = localStorage.getItem(OWNER_KEY);
+  function claimLocalFor(email, previousEmail = null) {
+    const storedOwner = localStorage.getItem(OWNER_KEY);
+    // A cache without owner metadata is truly unclaimed only if no account
+    // was known. Legacy signed-in caches still belong to their previous email.
+    const owner = storedOwner || previousEmail;
     try {
       if (owner && owner !== email) {
-        if (pending && state.groups.length) {
-          localStorage.setItem(BACKUP_PREFIX + owner, JSON.stringify({ state, deletedIds }));
-        }
+        backupCachedEdits(owner, previousEmail);
         state = { version: STATE_VERSION, groups: [] };
         deletedIds = [];
         setPending(false);
@@ -466,7 +558,7 @@
         persistDeleted();
       }
       const saved = localStorage.getItem(BACKUP_PREFIX + email);
-      if (saved && (!owner || owner !== email)) {
+      if (saved && (!storedOwner || owner !== email)) {
         const parsed = JSON.parse(saved);
         state = normalizeState(parsed.state);
         deletedIds = Array.isArray(parsed.deletedIds) ? parsed.deletedIds : [];
@@ -815,6 +907,7 @@
   const app = document.getElementById("app");
 
   function render({ scroll = true } = {}) {
+    if (!checkAccount()) return;
     if (!session) {
       renderAuth();
       return;
@@ -1088,6 +1181,7 @@
   }
 
   function openSheet(innerHTML, onMount) {
+    if (!checkAccount()) return;
     sheetCancel = null;
     if (!modalOpen()) {
       sheetOpener = document.activeElement;
@@ -1149,6 +1243,7 @@
   });
 
   function toast(msg) {
+    if (accountLocked) return;
     const t = document.createElement("div");
     t.className = "toast";
     // Announced by screen readers without moving focus.
@@ -1884,14 +1979,17 @@
             "Log out?",
             "This device will stop syncing and your local copy will be cleared. Your data stays safe in your account.",
             async () => {
-              if (pending) await pushNow();
-              if (pending && session && state.groups.length) {
-                // Couldn't reach the server: keep the unsynced edits for this account's next sign-in.
-                try {
-                  localStorage.setItem(BACKUP_PREFIX + session, JSON.stringify({ state, deletedIds }));
-                } catch {}
+              if (!checkAccount()) return;
+              const account = session;
+              // Another tab may have queued a newer edit. Leave that copy for
+              // its rightful next sign-in, rather than pushing this tab's stale copy.
+              if (pending && JSON.stringify(state) === localStorage.getItem(STORE_KEY)) await pushNow();
+              if (!checkAccount() || session !== account) return;
+              backupCachedEdits(account);
+              try { await Auth.logout(account); } catch (e) {
+                if (accountError(e)) return;
               }
-              try { await Auth.logout(); } catch (e) {}
+              if (session !== account || !checkAccount()) return;
               signOutLocal();
               closeSheet();
               go("#/");
@@ -1969,6 +2067,7 @@
   // push goes without `sitOut: true`, so the server keeps the nulls it has; the reply rebuilds the
   // cache and the marker comes back.
   function importBackup(data) {
+    if (!checkAccount()) return;
     state = mergeImport(state, data);
     deletedIds = deletedIds.filter((id) => !data.groups.some((g) => g.id === id));
     setSitoutCache(false);
@@ -2118,7 +2217,7 @@
   let authBusy = false;
 
   async function submitAuth() {
-    if (authBusy) return; // Enter pressed again while the first try (or its first load) is still out
+    if (authBusy || accountLocked) return; // Enter pressed again while the first try (or its first load) is still out
     const email = (app.querySelector("[data-email]").value || "").trim();
     const password = app.querySelector("[data-password]").value || "";
     authDraftEmail = email;
@@ -2134,12 +2233,21 @@
     // Busy until the account's groups have loaded too, so Enter can't send a second sign-in
     // while the first one is still settling.
     authBusy = true;
+    const beforeAuth = accountSnapshot();
     try {
       let r;
       try {
         r = authMode === "signup" ? await Auth.signup(email, password) : await Auth.login(email, password);
       } catch (err) {
+        if (beforeAuth !== accountSnapshot() || accountLocked) {
+          lockAccount();
+          return;
+        }
         renderAuth(authErrorMessage(err, authMode));
+        return;
+      }
+      if (beforeAuth !== accountSnapshot() || accountLocked) {
+        lockAccount();
         return;
       }
       setSession(r.email);
@@ -2164,6 +2272,7 @@
       }
       // With unsynced edits the load goes through pushNow, which handles a 401 itself by
       // signing out rather than throwing. Same cause, same explanation.
+      if (accountLocked) return;
       if (!session) {
         cookieLost();
         return;
@@ -2177,15 +2286,24 @@
 
   // Pull the account's groups; if the account is empty but this device has
   // local groups, migrate them up so existing data isn't lost.
-  async function loadAccountData() {
-    claimLocalFor(session);
+  async function loadAccountData(previousEmail = null) {
+    const account = session;
+    claimLocalFor(account, previousEmail);
+    if (!checkAccount()) return;
     if (pending) {
       // Edits made offline or before a reload go up before the server's copy comes down.
       // If the push fails, the local copy stays as it is and the push retries on its own.
       await pushNow();
       return;
     }
-    const resp = await api("/api/groups");
+    let resp;
+    try {
+      resp = await api("/api/groups", { account });
+    } catch (err) {
+      if (session !== account || accountError(err)) return;
+      throw err;
+    }
+    if (session !== account || !checkAccount()) return;
     const serverGroups = (resp && resp.groups) || [];
     if (serverGroups.length === 0 && state.groups.length > 0) {
       await pushNow(); // uploads the local groups under this account
@@ -2205,12 +2323,19 @@
   }
 
   async function boot() {
+    const beforeAuth = accountSnapshot();
+    const previousEmail = session;
     try {
       const me = await Auth.me();
+      if (beforeAuth !== accountSnapshot() || accountLocked) {
+        lockAccount();
+        setTimeout(finishSplash, 400);
+        return;
+      }
       setSession(me.email);
       setOnline(true);
       try {
-        await loadAccountData();
+        await loadAccountData(previousEmail);
       } catch (e) {
         if (e && e.status === 401) {
           handleSignedOut();
@@ -2221,6 +2346,11 @@
       }
       render();
     } catch (err) {
+      if (beforeAuth !== accountSnapshot() || accountLocked) {
+        lockAccount();
+        setTimeout(finishSplash, 400);
+        return;
+      }
       if (err.status === 401) {
         // A device that was signed in before hears why it's on the login screen again.
         if (session) handleSignedOut();
@@ -2243,7 +2373,7 @@
   });
   window.addEventListener("offline", () => setOnline(false));
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden) pull();
+    if (!document.hidden && checkAccount()) pull();
   });
   setInterval(() => {
     if (!document.hidden) pull();
