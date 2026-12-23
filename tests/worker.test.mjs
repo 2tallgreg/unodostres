@@ -11,15 +11,15 @@ function fixture() {
   const self={registration:{scope:base}, location:new URL(base),clients:{claim:async()=>{}},
     addEventListener(name,listener){listeners[name]=listener;}};
   runInNewContext(source,{URL,self,setTimeout(){},caches:{
-    keys:async()=>['other-app-v1','uno-tracker-v4','uno-tracker-v5','uno-tracker-vault'],
-    delete:async(key)=>deleted.push(key),open:async key=>{assert.equal(key,'uno-tracker-v5');return cache;}
+    keys:async()=>['other-app-v1','uno-tracker-v5','uno-tracker-v6','uno-tracker-vault'],
+    delete:async(key)=>deleted.push(key),open:async key=>{assert.equal(key,'uno-tracker-v6');return cache;}
   },fetch:async()=>{throw Error('offline')}});
   return {deleted,puts,async activate(){let p;listeners.activate({waitUntil(q){p=q;}});await p;},
     req(path,mode){let result;listeners.fetch({request:{url:new URL(path,base).href,method:'GET',mode},
       respondWith(p){result=p;},waitUntil(){}});return result;}};
 }
 test('activating removes only earlier Uno Tracker cache versions',async()=>{
- const w=fixture();await w.activate();assert.deepEqual(w.deleted,['uno-tracker-v4']);
+ const w=fixture();await w.activate();assert.deepEqual(w.deleted,['uno-tracker-v5']);
 });
 test('offline known navigation gets local shell; missing scripts never receive HTML',async()=>{
  const w=fixture();assert.equal(await (await w.req('/?from=home','navigate')).text(),'local page');

@@ -1,7 +1,7 @@
 /* Offline cache for the Uno Tracker app shell.
    Network-first for same-origin requests so new deploys show up immediately,
    falling back to the cache only when offline. */
-const CACHE = "uno-tracker-v5";
+const CACHE = "uno-tracker-v6";
 const ASSETS = [
   "./",
   "./index.html",

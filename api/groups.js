@@ -7,6 +7,7 @@
 // never overwrite each other. A push without `merge: true` (an older cached app) updates as before.
 import { db, ensureSchema } from "./_lib/store.js";
 import { getUser } from "./_lib/auth.js";
+import { accountMatches, ACCOUNT_CHANGED } from "./_lib/account-scope.js";
 import { readJson, send, errorMessage } from "./_lib/http.js";
 import { keepSitOuts, normDeletedIds, normGroups, normMembers, normVersions } from "./_lib/validate.js";
 
@@ -34,6 +35,7 @@ export default async function handler(req, res) {
   try {
     const user = await getUser(req);
     if (!user) return send(res, 401, { error: "Not signed in" });
+    if (!accountMatches(req, user)) return send(res, 409, ACCOUNT_CHANGED);
     await ensureSchema();
     const sql = db();
 
