@@ -51,6 +51,11 @@
     },
   };
   const GAME_TYPE_IDS = Object.keys(GAME_TYPES);
+  // The same limits the server keeps (api/_lib/validate.js). Past them, names were cut and extra
+  // players dropped on the next sync, along with their scores.
+  const MAX_PLAYERS = 20;
+  const MAX_NAME = 80;
+  const MAX_GROUP_NAME = 100;
 
   /* ---------------- State ---------------- */
 
@@ -177,7 +182,9 @@
       return [];
     }
   })();
-  let online = navigator.onLine;
+  // Starts as online so that a first failed request (say, opening the app in airplane mode) shows
+  // the offline banner. Starting from navigator.onLine skipped it: the state never changed.
+  let online = true;
   let pushTimer = null;
   let syncing = false;
   let pushAgain = false;
@@ -227,6 +234,7 @@
     if (!res.ok) {
       const err = new Error((data && data.error) || `Request failed (${res.status})`);
       err.status = res.status;
+      err.fromServer = !!(data && data.error);
       throw err;
     }
     return data;
@@ -468,14 +476,28 @@
       b = document.createElement("div");
       b.id = "net-banner";
       b.className = "net-banner";
+      b.setAttribute("role", "status");
       document.body.appendChild(b);
     }
     b.textContent = "● Offline — changes are saved here and sync when you reconnect.";
   }
 
   function handleSignedOut() {
+    // Keep their email in the box, so logging back in is just the password.
+    if (session && !authDraftEmail) authDraftEmail = session;
     setSession(null);
     renderAuth("Your session expired — please log in again.");
+  }
+
+  // What the sign-in screen says when a request fails. A dropped connection or a timeout has no
+  // status, and the browser's own wording ("Failed to fetch", "Load failed", "signal is aborted")
+  // means nothing to someone at the table.
+  function authErrorMessage(err, mode) {
+    if (!err || !err.status) return "Can't reach the server. Check your connection and try again.";
+    if (err.status === 401 && mode === "login") return "Wrong email or password. New here? Tap Sign up above.";
+    if (err.fromServer) return err.message;
+    if (err.status >= 500) return `The server had a problem (${err.status}). Try again in a moment.`;
+    return err.message || "Could not sign in. Please try again.";
   }
 
   // Owner check that also works for groups created locally before first sync.
@@ -645,6 +667,32 @@
     return { rows: m.current.rows, games: m.current.games, ended: null, number: m.done.length + 1, m };
   }
 
+  // Everyone tied for the lowest total leads together, and tied players share a rank.
+  function leaderIds(rows) {
+    if (!rows.length) return [];
+    const best = rows[0].total;
+    return rows.filter((r) => r.total === best).map((r) => r.id);
+  }
+
+  function rankOf(rows, i) {
+    return rows.findIndex((r) => r.total === rows[i].total) + 1;
+  }
+
+  // What a screen reader hears for a row in the history: the date and every score, not only
+  // "Edit this game".
+  function gameLabel(group, game) {
+    const scores = group.players
+      .filter((p) => playedIn(p, game))
+      .map((p) => `${p.name} ${fmtNum(Number(game.scores[p.id] || 0))}`)
+      .join(", ");
+    return `Edit game from ${fmtDate(game.date)}${yearMark(game.date)}: ${scores}`;
+  }
+
+  function leadNames(group, rows) {
+    const ids = leaderIds(rows);
+    return rows.filter((r) => ids.includes(r.id)).map((r) => r.name).join(" & ");
+  }
+
   function winnerNames(group, match) {
     return group.players
       .filter((p) => match.winners.includes(p.id))
@@ -674,9 +722,10 @@
 
   window.addEventListener("hashchange", () => render());
 
-  // Enter submits the auth form.
+  // Enter in the email or password box submits the auth form. (Enter on the Log in / Sign up
+  // buttons switches tabs, as a click does.)
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && e.target.closest && e.target.closest(".auth-card")) {
+    if (e.key === "Enter" && e.target.matches && e.target.matches(".auth-card input")) {
       e.preventDefault();
       submitAuth();
     }
@@ -730,7 +779,9 @@
               : bd.ended
               ? `${escapeHtml(winnerNames(g, bd.ended))} won match ${bd.number}`
               : bd.games.length
-              ? `${escapeHtml(leader.name)} leads${bd.number ? ` match ${bd.number}` : ""} · ${fmtNum(leader.total)}`
+              ? `${escapeHtml(leadNames(g, bd.rows))} lead${leaderIds(bd.rows).length > 1 ? "" : "s"}${
+                  bd.number ? ` match ${bd.number}` : ""
+                } · ${fmtNum(leader.total)}`
               : `Match ${bd.number} starts next game`;
             const shared = (g.members && g.members.length) || g.isOwner === false;
             return `
@@ -776,13 +827,14 @@
     // Games won stays the all-time count, like matches won, even when the board shows one match.
     const gameWins = Object.fromEntries(standings(g).map((r) => [r.id, r.wins]));
 
+    const leaders = leaderIds(st);
     const lb = st
       .map((row, i) => {
-        const leader = bd.ended ? bd.ended.winners.includes(row.id) : i === 0 && inPlay;
+        const leader = bd.ended ? bd.ended.winners.includes(row.id) : inPlay && leaders.includes(row.id);
         const won = matchWins[row.id] || 0;
         return `
           <div class="lb-row ${leader ? "leader" : ""}">
-            <div class="lb-rank">${i + 1}</div>
+            <div class="lb-rank">${rankOf(st, i)}</div>
             <div class="lb-name">${escapeHtml(row.name)} ${
           leader ? `<span class="crown">${bd.ended ? "🏆" : "👑"}</span>` : ""
         }<div class="lb-wins">${gameWins[row.id]} game${gameWins[row.id] === 1 ? "" : "s"} won${
@@ -852,7 +904,7 @@
               ? `<div class="match-end">🏆 ${escapeHtml(winnerNames(g, end.m))} won match ${end.n}</div>`
               : ""
           }
-            <div class="game-row" role="button" tabindex="0" aria-label="Edit this game" data-edit-game="${escapeHtml(game.id)}">
+            <div class="game-row" role="button" tabindex="0" aria-label="${escapeHtml(gameLabel(g, game))}" data-edit-game="${escapeHtml(game.id)}">
               <div class="game-date">${fmtDate(game.date)}<span>${escapeHtml(gameGt.label)}${yearMark(game.date)}</span></div>
               <div class="game-scores">${parts}</div>
               <div class="game-chev">›</div>
@@ -893,9 +945,50 @@
 
   // Where focus was before a sheet opened, so closing the sheet puts it back.
   let sheetOpener = null;
+  let sheetOpenerKey = null;
+
+  // A way to find the same control again after the screen is redrawn (saving a game redraws the
+  // page, so the button that opened the sheet is a new element by the time focus goes back).
+  function focusKey(el) {
+    if (!el || !el.getAttribute) return null;
+    for (const attr of ["data-edit-game", "data-action", "data-go"]) {
+      const v = el.getAttribute(attr);
+      if (v != null) return `[${attr}="${String(v).replace(/["\\]/g, "\\$&")}"]`;
+    }
+    return null;
+  }
+
+  // Ties each field's visible label to its box, so a screen reader says "Group name" and tapping
+  // the label puts the cursor in the box. Boxes that carry their own aria-label keep it.
+  let labelSeq = 0;
+  function linkLabels(root) {
+    if (!root || !root.querySelectorAll) return;
+    root.querySelectorAll(".field").forEach((field) => {
+      const label = field.querySelector("label");
+      const input = field.querySelector("input:not([aria-label])");
+      if (!label || !input || label.htmlFor) return;
+      if (!input.id) input.id = `fld-${++labelSeq}`;
+      label.htmlFor = input.id;
+    });
+  }
+
+  // What Cancel, Escape or the backdrop does on the open sheet when it isn't just closing it:
+  // a confirm raised from another sheet goes back to that sheet.
+  let sheetCancel = null;
+
+  function cancelSheet() {
+    const back = sheetCancel;
+    sheetCancel = null;
+    if (back) back();
+    else closeSheet();
+  }
 
   function openSheet(innerHTML, onMount) {
-    if (!modalOpen()) sheetOpener = document.activeElement;
+    sheetCancel = null;
+    if (!modalOpen()) {
+      sheetOpener = document.activeElement;
+      sheetOpenerKey = focusKey(sheetOpener);
+    }
     modalRoot.innerHTML = `
       <div class="sheet-backdrop" data-close-sheet>
         <div class="sheet" role="dialog" aria-modal="true" tabindex="-1">
@@ -910,16 +1003,31 @@
       title.id = "sheet-title";
       sheet.setAttribute("aria-labelledby", "sheet-title");
     }
+    linkLabels(sheet);
     if (onMount) onMount(sheet);
     // Move focus into the sheet unless it already put focus on a field.
     if (!sheet.contains(document.activeElement)) sheet.focus({ preventScroll: true });
   }
 
   function closeSheet() {
+    sheetCancel = null;
     modalRoot.innerHTML = "";
     const opener = sheetOpener;
+    const key = sheetOpenerKey;
     sheetOpener = null;
-    if (opener && opener.isConnected && typeof opener.focus === "function") opener.focus({ preventScroll: true });
+    sheetOpenerKey = null;
+    if (opener && opener.isConnected && typeof opener.focus === "function") {
+      opener.focus({ preventScroll: true });
+      return;
+    }
+    // The page is usually redrawn right after a sheet closes; look for the same control once it is.
+    if (key) {
+      Promise.resolve().then(() => {
+        if (modalOpen()) return;
+        const again = app.querySelector(key);
+        if (again && typeof again.focus === "function") again.focus({ preventScroll: true });
+      });
+    }
   }
 
   // Keyboard: Escape closes a sheet, and Enter or Space works the rows and menu items that act
@@ -927,7 +1035,7 @@
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && modalOpen()) {
       e.preventDefault();
-      closeSheet();
+      cancelSheet();
       return;
     }
     if ((e.key === "Enter" || e.key === " ") && e.target.matches && e.target.matches('[role="button"]:not(button)')) {
@@ -939,12 +1047,24 @@
   function toast(msg) {
     const t = document.createElement("div");
     t.className = "toast";
+    // Announced by screen readers without moving focus.
+    t.setAttribute("role", "status");
+    t.setAttribute("aria-live", "polite");
     t.textContent = msg;
     document.body.appendChild(t);
     setTimeout(() => t.remove(), 1900);
   }
 
   /* ---------------- Sheets: New / Edit group ---------------- */
+
+  // A name typed in the add-player box counts as added: people type the second name and press
+  // Create (or Save) without pressing Add first. Returns the list with it, or null when full.
+  function withTyped(names, typed) {
+    const v = cleanText(typed, "", MAX_NAME);
+    if (!v) return names.slice();
+    if (names.length >= MAX_PLAYERS) return null;
+    return [...names, v];
+  }
 
   function newGroupSheet() {
     let players = [];
@@ -955,12 +1075,14 @@
           (p, i) =>
             `<span class="player-chip">${escapeHtml(
               p
-            )}<span class="x" role="button" tabindex="0" aria-label="Remove player" data-rm="${i}">✕</span></span>`
+            )}<span class="x" role="button" tabindex="0" aria-label="Remove ${escapeHtml(p)}" data-rm="${i}">✕</span></span>`
         )
         .join("");
       sheet.querySelector("[data-players]").innerHTML =
         chips || `<span class="hint">Add at least 2 players.</span>`;
-      sheet.querySelector("[data-create]").disabled = players.length < 2;
+      const typed = sheet.querySelector("[data-player]").value;
+      const all = withTyped(players, typed);
+      sheet.querySelector("[data-create]").disabled = !all || all.length < 2;
       sheet.querySelectorAll("[data-game-type]").forEach((btn) => {
         const on = btn.dataset.gameType === selectedType;
         btn.classList.toggle("on", on);
@@ -986,19 +1108,19 @@
       </div>
       <div class="field">
         <label>Group name</label>
-        <input type="text" data-name placeholder="e.g. Greg & Jill" />
+        <input type="text" data-name maxlength="${MAX_GROUP_NAME}" placeholder="e.g. Greg & Jill" />
       </div>
       <div class="field">
         <label>Players</label>
         <div data-players style="margin-bottom:8px"></div>
         <div class="add-player-inline">
-          <input type="text" data-player placeholder="Player name" />
+          <input type="text" data-player maxlength="${MAX_NAME}" placeholder="Player name" />
           <button class="btn" data-add-player>Add</button>
         </div>
       </div>
       <div class="field">
         <label>Game-over score (optional)</label>
-        <input type="number" data-target placeholder="e.g. 500 — leave blank for endless" inputmode="numeric" />
+        <input type="number" data-target min="1" placeholder="e.g. 500 — leave blank for endless" inputmode="numeric" />
         <div class="hint">When anyone reaches this, the lowest total wins the match and the next game starts a new one. Leave blank to keep a perpetual tally.</div>
       </div>
       <div class="actions">
@@ -1015,9 +1137,10 @@
           });
         });
         const addPlayer = () => {
-          const v = playerInput.value.trim();
-          if (!v) return;
-          players.push(v);
+          if (!playerInput.value.trim()) return;
+          const next = withTyped(players, playerInput.value);
+          if (!next) { toast(`A group can have up to ${MAX_PLAYERS} players`); return; }
+          players = next;
           playerInput.value = "";
           playerInput.focus();
           render(sheet);
@@ -1026,20 +1149,27 @@
         playerInput.addEventListener("keydown", (e) => {
           if (e.key === "Enter") { e.preventDefault(); addPlayer(); }
         });
+        playerInput.addEventListener("input", () => render(sheet));
         sheet.querySelector("[data-players]").addEventListener("click", (e) => {
           const rm = e.target.closest("[data-rm]");
-          if (rm) { players.splice(Number(rm.dataset.rm), 1); render(sheet); }
+          if (rm) {
+            players.splice(Number(rm.dataset.rm), 1);
+            render(sheet);
+            playerInput.focus();
+          }
         });
         sheet.querySelector("[data-create]").addEventListener("click", () => {
-          const name = sheet.querySelector("[data-name]").value.trim() || players.join(" & ");
+          const all = withTyped(players, playerInput.value);
+          if (!all || all.length < 2) return;
+          const name = cleanText(sheet.querySelector("[data-name]").value, all.join(" & "), MAX_GROUP_NAME);
           const targetRaw = sheet.querySelector("[data-target]").value.trim();
-          const target = targetRaw ? Math.max(0, parseInt(targetRaw, 10)) : null;
+          const target = targetRaw ? normalizeScore(targetRaw) : null;
           const group = {
             id: uid(),
             name,
             gameType: selectedType,
             target: target || null,
-            players: players.map((n) => ({ id: uid(), name: n })),
+            players: all.map((n) => ({ id: uid(), name: n })),
             games: [],
             members: [],
             ownerEmail: session,
@@ -1062,18 +1192,24 @@
     const isEdit = !!existing;
     const currentType = gameType((existing && existing.gameType) || group.gameType);
     const date = existing ? existing.date : todayISO();
+    // An old game lists only the players who were in it. A player added since would get a box
+    // whose number never counted anywhere.
+    const inGame = existing ? group.players.filter((p) => playedIn(p, existing)) : group.players;
 
-    const rows = group.players
+    const rows = inGame
       .map(
         (p) => `
         <div class="score-input-row">
           <div class="pname">${escapeHtml(p.name)}</div>
-          <input type="number" inputmode="numeric" aria-label="${escapeHtml(p.name)} score" data-score="${escapeHtml(p.id)}"
+          <input type="number" inputmode="numeric" min="0" aria-label="${escapeHtml(p.name)} score" data-score="${escapeHtml(p.id)}"
                  value="${existing && existing.scores[p.id] != null ? existing.scores[p.id] : ""}"
                  placeholder="0" />
         </div>`
       )
       .join("");
+    // Everyone in an old game may since have been removed. Its scores stay with it, so there's
+    // nothing to type, but the date can still be changed (or the game deleted).
+    const noBoxes = isEdit && !inGame.length;
 
     openSheet(
       `
@@ -1084,28 +1220,40 @@
       </div>
       <div class="field">
         <label>${escapeHtml(currentType.scoreLabel)}</label>
-        <div class="card pad-0" style="margin:0">${rows}</div>
-        <div class="hint">${escapeHtml(currentType.hint)}</div>
+        ${
+          noBoxes
+            ? `<div class="hint" data-no-boxes>Everyone in this game has since been removed from the group. Its scores stay as they were; you can still change the date or delete it.</div>`
+            : `<div class="card pad-0" style="margin:0">${rows}</div>
+        <div class="hint">${escapeHtml(currentType.hint)}</div>`
+        }
       </div>
       <div class="actions">
-        ${
-          isEdit
-            ? `<button class="btn danger" data-delete-game>Delete</button>`
-            : `<button class="btn ghost" data-close-sheet>Cancel</button>`
-        }
+        ${isEdit ? `<button class="btn danger" data-delete-game>Delete</button>` : ""}
+        <button class="btn ghost" data-close-sheet>Cancel</button>
         <button class="btn primary" data-save-game>${isEdit ? "Save" : "Add game"}</button>
       </div>
     `,
       (sheet) => {
         sheet.querySelector("[data-save-game]").addEventListener("click", () => {
           const newScores = {};
+          let anyTyped = false;
           sheet.querySelectorAll("[data-score]").forEach((inp) => {
             const v = inp.value.trim();
-            newScores[inp.dataset.score] = v === "" ? 0 : parseInt(v, 10) || 0;
+            if (v !== "") anyTyped = true;
+            // The same cleaning the server does, so a "-5" doesn't show here and turn into 0 later.
+            newScores[inp.dataset.score] = normalizeScore(v);
           });
+          // An empty sheet would add a game everyone "won" with 0.
+          if (!anyTyped && !noBoxes) {
+            toast("Enter the points for this game first");
+            const first = sheet.querySelector("[data-score]");
+            if (first) first.focus();
+            return;
+          }
           const newDate = sheet.querySelector("[data-date]").value || todayISO();
           if (isEdit) {
-            existing.scores = newScores;
+            // Scores kept for players since removed from the group stay with the game.
+            existing.scores = { ...existing.scores, ...newScores };
             existing.date = newDate;
             existing.gameType = normalizeGameType(existing.gameType || group.gameType);
           } else {
@@ -1187,13 +1335,23 @@
               );
             } else if (mi === "leave") {
               // Taken off the member list on the server too, so the group doesn't come back on the
-              // next sync. The owner and other members keep it.
-              state.groups = state.groups.filter((x) => x.id !== group.id);
-              if (!deletedIds.includes(group.id)) deletedIds.push(group.id);
-              save();
-              closeSheet();
-              go("#/");
-              toast("Left group");
+              // next sync. The owner and other members keep it. Only the owner can add them back,
+              // so it gets the same confirm as a delete.
+              confirmSheet(
+                `Leave “${group.name}”?`,
+                `It comes off your devices. The owner${
+                  group.ownerEmail ? ` (${group.ownerEmail})` : ""
+                } and other players keep it, and only the owner can share it with you again.`,
+                () => {
+                  state.groups = state.groups.filter((x) => x.id !== group.id);
+                  if (!deletedIds.includes(group.id)) deletedIds.push(group.id);
+                  save();
+                  closeSheet();
+                  go("#/");
+                  toast("Left group");
+                },
+                "Leave"
+              );
             }
           });
         });
@@ -1260,7 +1418,7 @@
             .map(
               (m, i) =>
                 `<span class="player-chip">${escapeHtml(m)}${
-                  owner ? `<span class="x" role="button" tabindex="0" aria-label="Remove player" data-rm="${i}">✕</span>` : ""
+                  owner ? `<span class="x" role="button" tabindex="0" aria-label="Stop sharing with ${escapeHtml(m)}" data-rm="${i}">✕</span>` : ""
                 }</span>`
             )
             .join("")
@@ -1282,7 +1440,7 @@
         ${
           owner
             ? `<div class="add-player-inline">
-                 <input type="email" data-invite inputmode="email" placeholder="friend@example.com" />
+                 <input type="email" data-invite inputmode="email" autocomplete="off" aria-label="Email to share with" placeholder="friend@example.com" />
                  <button class="btn" data-add-invite>Add</button>
                </div>
                <div class="hint">They'll see this group when they log in with that email. Make sure they've created an account with it.</div>`
@@ -1349,25 +1507,45 @@
           save(state);
           closeSheet();
           render();
-          toast("Target updated");
+          toast(group.target ? "Game-over score updated" : "Game-over score off");
         });
       }
     );
   }
 
-  function editGroupSheet(group) {
-    // Work on a draft copy of players so cancel is clean.
-    let players = group.players.map((p) => ({ ...p }));
+  // Players being taken off a group who have scores in it, for the warning before saving.
+  function removedWithGames(group, players) {
+    const keep = new Set(players.map((p) => p.id));
+    return group.players.filter(
+      (p) => !keep.has(p.id) && group.games.some((game) => playedIn(p, game) && p.id in game.scores)
+    );
+  }
 
+  // draft: the edit so far, when coming back from the "Remove X?" confirm.
+  function editGroupSheet(group, draft) {
+    // Work on a draft copy of players so cancel is clean.
+    let players = draft ? draft.players : group.players.map((p) => ({ ...p }));
+
+    // Each player is a name box, so a typo can be fixed without removing the player (which takes
+    // their scores off the board).
     const renderPlayers = (sheet) => {
-      const chips = players
+      sheet.querySelector("[data-players]").innerHTML = players
         .map(
-          (p, i) =>
-            `<span class="player-chip">${escapeHtml(p.name)}<span class="x" role="button" tabindex="0" aria-label="Remove player" data-rm="${i}">✕</span></span>`
+          (p, i) => `
+          <div class="add-player-inline player-edit">
+            <input type="text" maxlength="${MAX_NAME}" aria-label="Player ${i + 1} name" data-pname="${i}" value="${escapeHtml(p.name)}" />
+            <button type="button" class="btn ghost rm-btn" aria-label="Remove ${escapeHtml(p.name)}" data-rm="${i}">✕</button>
+          </div>`
         )
         .join("");
-      sheet.querySelector("[data-players]").innerHTML = chips;
-      sheet.querySelector("[data-save]").disabled = players.length < 2;
+      updateSave(sheet);
+    };
+    const updateSave = (sheet) => {
+      const all = withTyped(players.map((p) => p.name), sheet.querySelector("[data-player]").value);
+      sheet.querySelector("[data-save]").disabled = !all || all.length < 2;
+      // Full, with a name still in the Add box: say why Save is off.
+      const full = sheet.querySelector("[data-full-hint]");
+      if (full) full.hidden = !!all;
     };
 
     openSheet(
@@ -1375,16 +1553,17 @@
       <h2>Edit group</h2>
       <div class="field">
         <label>Group name</label>
-        <input type="text" data-name value="${escapeHtml(group.name)}" />
+        <input type="text" data-name maxlength="${MAX_GROUP_NAME}" value="${escapeHtml(draft ? draft.name : group.name)}" />
       </div>
       <div class="field">
         <label>Players</label>
         <div data-players style="margin-bottom:8px"></div>
         <div class="add-player-inline">
-          <input type="text" data-player placeholder="Add player" />
+          <input type="text" data-player maxlength="${MAX_NAME}" placeholder="Add player" />
           <button class="btn" data-add-player>Add</button>
         </div>
-        <div class="hint">Removing a player keeps past games but drops them from the roster.</div>
+        <div class="hint" data-full-hint role="status" hidden>A group can have up to ${MAX_PLAYERS} players. Clear the Add box (or remove someone) to save.</div>
+        <div class="hint">Tap a name to fix it. A player added now joins from the next game. Removing a player takes their scores off the leaderboard and history.</div>
       </div>
       <div class="actions">
         <button class="btn ghost" data-close-sheet>Cancel</button>
@@ -1393,15 +1572,16 @@
     `,
       (sheet) => {
         const playerInput = sheet.querySelector("[data-player]");
-        const addPlayer = () => {
-          const v = playerInput.value.trim();
-          if (!v) return;
+        const newPlayer = (name) =>
           // Joining an existing group: earlier games don't count for or against the new player.
-          players.push(
-            group && group.games.length
-              ? { id: uid(), name: v, since: todayISO(), sinceAt: Date.now() }
-              : { id: uid(), name: v }
-          );
+          group && group.games.length
+            ? { id: uid(), name, since: todayISO(), sinceAt: Date.now() }
+            : { id: uid(), name };
+        const addPlayer = () => {
+          if (!playerInput.value.trim()) return;
+          const next = withTyped(players.map((p) => p.name), playerInput.value);
+          if (!next) { toast(`A group can have up to ${MAX_PLAYERS} players`); return; }
+          players.push(newPlayer(next[next.length - 1]));
           playerInput.value = "";
           playerInput.focus();
           renderPlayers(sheet);
@@ -1410,17 +1590,52 @@
         playerInput.addEventListener("keydown", (e) => {
           if (e.key === "Enter") { e.preventDefault(); addPlayer(); }
         });
-        sheet.querySelector("[data-players]").addEventListener("click", (e) => {
+        playerInput.addEventListener("input", () => updateSave(sheet));
+        const list = sheet.querySelector("[data-players]");
+        list.addEventListener("input", (e) => {
+          const box = e.target.closest("[data-pname]");
+          if (box) players[Number(box.dataset.pname)].name = box.value;
+        });
+        list.addEventListener("click", (e) => {
           const rm = e.target.closest("[data-rm]");
-          if (rm) { players.splice(Number(rm.dataset.rm), 1); renderPlayers(sheet); }
+          if (rm) {
+            players.splice(Number(rm.dataset.rm), 1);
+            renderPlayers(sheet);
+            playerInput.focus();
+          }
         });
         sheet.querySelector("[data-save]").addEventListener("click", () => {
-          group.name = sheet.querySelector("[data-name]").value.trim() || group.name;
-          group.players = players;
-          save(state);
-          closeSheet();
-          render();
-          toast("Group updated");
+          const typed = withTyped([], playerInput.value);
+          if (typed.length && players.length < MAX_PLAYERS) {
+            players.push(newPlayer(typed[0]));
+            playerInput.value = "";
+          }
+          // A name box left empty keeps the name it had.
+          const before = new Map(group.players.map((p) => [p.id, p.name]));
+          const roster = players.map((p) => ({ ...p, name: cleanText(p.name, before.get(p.id) || "Player", MAX_NAME) }));
+          if (roster.length < 2) return;
+          // Read the name now: a confirm below replaces this sheet.
+          const newName = sheet.querySelector("[data-name]").value;
+          const apply = () => {
+            group.name = cleanText(newName, group.name, MAX_GROUP_NAME);
+            group.players = roster;
+            save(state);
+            closeSheet();
+            render();
+            toast("Group updated");
+          };
+          const gone = removedWithGames(group, roster);
+          if (!gone.length) return apply();
+          confirmSheet(
+            `Remove ${gone.map((p) => p.name).join(" & ")}?`,
+            `Their scores come off the leaderboard and the history, and past games and matches are worked out again without them. Adding ${
+              gone.length > 1 ? "them" : "the same name"
+            } back later starts from 0.`,
+            apply,
+            "Remove",
+            // Cancel goes back to this edit as it was, renames, name and added players included.
+            () => editGroupSheet(group, { name: newName, players })
+          );
         });
         renderPlayers(sheet);
       }
@@ -1429,7 +1644,8 @@
 
   /* ---------------- Confirm sheet ---------------- */
 
-  function confirmSheet(title, body, onConfirm, confirmLabel) {
+  // onCancel, when given, runs instead of closing on Cancel, Escape or a tap on the backdrop.
+  function confirmSheet(title, body, onConfirm, confirmLabel, onCancel) {
     openSheet(
       `
       <h2>${escapeHtml(title)}</h2>
@@ -1442,7 +1658,14 @@
       </div>
     `,
       (sheet) => {
-        sheet.querySelector("[data-confirm]").addEventListener("click", onConfirm);
+        sheetCancel = onCancel || null;
+        // One press: logging out can wait on the network, and a second tap shouldn't run it twice.
+        const btn = sheet.querySelector("[data-confirm]");
+        btn.addEventListener("click", () => {
+          if (btn.disabled) return;
+          btn.disabled = true;
+          onConfirm();
+        });
       }
     );
   }
@@ -1544,6 +1767,15 @@
     input.click();
   }
 
+  // A backup restores the groups in it, by id, and leaves every other group alone, as the import
+  // sheet says. Replacing the whole list dropped any group the backup didn't have, including one
+  // made on this device that hadn't synced yet.
+  function mergeImport(current, data) {
+    const incoming = normalizeState(data).groups;
+    const ids = new Set(incoming.map((g) => g.id));
+    return normalizeState({ ...current, groups: [...current.groups.filter((g) => !ids.has(g.id)), ...incoming] });
+  }
+
   function confirmReplace(data) {
     openSheet(
       `
@@ -1558,7 +1790,8 @@
     `,
       (sheet) => {
         sheet.querySelector("[data-confirm]").addEventListener("click", () => {
-          state = normalizeState(data);
+          state = mergeImport(state, data);
+          deletedIds = deletedIds.filter((id) => !data.groups.some((g) => g.id === id));
           save(state);
           closeSheet();
           go("#/");
@@ -1573,7 +1806,7 @@
   document.addEventListener("click", (e) => {
     // Sheet close (backdrop or cancel buttons)
     if (e.target.matches("[data-close-sheet]") || e.target.closest(".sheet-backdrop") === e.target) {
-      closeSheet();
+      cancelSheet();
       return;
     }
 
@@ -1657,8 +1890,8 @@
         <div class="tagline auth-tag">Perpetual game-night glory</div>
         <div class="card auth-card">
           <div class="seg">
-            <button class="seg-btn ${authMode === "login" ? "on" : ""}" data-auth-tab="login">Log in</button>
-            <button class="seg-btn ${authMode === "signup" ? "on" : ""}" data-auth-tab="signup">Sign up</button>
+            <button type="button" class="seg-btn ${authMode === "login" ? "on" : ""}" aria-pressed="${authMode === "login"}" data-auth-tab="login">Log in</button>
+            <button type="button" class="seg-btn ${authMode === "signup" ? "on" : ""}" aria-pressed="${authMode === "signup"}" data-auth-tab="signup">Sign up</button>
           </div>
           <div class="field">
             <label>Email</label>
@@ -1668,7 +1901,7 @@
             <label>Password</label>
             <input type="password" data-password autocomplete="${authMode === "signup" ? "new-password" : "current-password"}" placeholder="${authMode === "signup" ? "At least 8 characters" : "Your password"}" />
           </div>
-          ${err ? `<div class="auth-error">${escapeHtml(err)}</div>` : ""}
+          ${err ? `<div class="auth-error" role="alert">${escapeHtml(err)}</div>` : ""}
           <button class="btn primary block" data-auth-submit>${authMode === "signup" ? "Create account" : "Log in"}</button>
         </div>
         <p class="hint auth-note">Your Uno, Dos, and Tres scores sync to your account, so other players can share the same tally.</p>
@@ -1676,29 +1909,72 @@
           <a href="https://ko-fi.com/2tallgreg" rel="noreferrer">Support game night on Ko-fi</a>
         </footer>
       </div>`;
+    linkLabels(app);
     const em = app.querySelector("[data-email]");
     if (em && !authDraftEmail) em.focus();
+    else if (authDraftEmail) {
+      const pw = app.querySelector("[data-password]");
+      if (pw) pw.focus();
+    }
   }
 
+  let authBusy = false;
+
   async function submitAuth() {
+    if (authBusy) return; // Enter pressed again while the first try (or its first load) is still out
     const email = (app.querySelector("[data-email]").value || "").trim();
     const password = app.querySelector("[data-password]").value || "";
     authDraftEmail = email;
+    if (!email || !password) {
+      renderAuth(authMode === "signup" ? "Enter an email and a password to create your account." : "Enter your email and password.");
+      return;
+    }
     const btn = app.querySelector("[data-auth-submit]");
     if (btn) {
       btn.disabled = true;
-      btn.textContent = "…";
+      btn.textContent = authMode === "signup" ? "Creating account…" : "Logging in…";
     }
+    // Busy until the account's groups have loaded too, so Enter can't send a second sign-in
+    // while the first one is still settling.
+    authBusy = true;
     try {
-      const r = authMode === "signup" ? await Auth.signup(email, password) : await Auth.login(email, password);
+      let r;
+      try {
+        r = authMode === "signup" ? await Auth.signup(email, password) : await Auth.login(email, password);
+      } catch (err) {
+        renderAuth(authErrorMessage(err, authMode));
+        return;
+      }
       setSession(r.email);
       setOnline(true);
       authDraftEmail = "";
-      await loadAccountData();
+      // Signed in, yet the next request came back "Not signed in": the browser didn't keep the
+      // sign-in cookie. Saying "Not signed in" on the login screen just loops.
+      const cookieLost = () => {
+        authDraftEmail = r.email;
+        setSession(null);
+        renderAuth("You signed in, but this browser didn't keep the sign-in. Allow cookies for this site (and turn off private browsing), then try again.");
+      };
+      try {
+        await loadAccountData();
+      } catch (err) {
+        if (err && err.status === 401) {
+          cookieLost();
+          return;
+        }
+        // Signed in but the groups didn't load: carry on from this device's copy; sync retries.
+        setOnline(false);
+      }
+      // With unsynced edits the load goes through pushNow, which handles a 401 itself by
+      // signing out rather than throwing. Same cause, same explanation.
+      if (!session) {
+        cookieLost();
+        return;
+      }
       go("#/");
       render();
-    } catch (err) {
-      renderAuth(err.message || "Could not sign in. Please try again.");
+    } finally {
+      authBusy = false;
     }
   }
 
@@ -1739,13 +2015,19 @@
       try {
         await loadAccountData();
       } catch (e) {
+        if (e && e.status === 401) {
+          handleSignedOut();
+          setTimeout(finishSplash, 400);
+          return;
+        }
         setOnline(false);
       }
       render();
     } catch (err) {
       if (err.status === 401) {
-        setSession(null);
-        renderAuth();
+        // A device that was signed in before hears why it's on the login screen again.
+        if (session) handleSignedOut();
+        else renderAuth();
       } else {
         // Network/server error. Work offline if we have a cached session.
         setOnline(false);

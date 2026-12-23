@@ -1,7 +1,7 @@
 // Drives app.js's sync code in a bare VM with a fake DOM and an in-memory server.
 const fs = require('fs'), vm = require('vm'), assert = require('assert'), path = require('path'), test = require('node:test');
 const src = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8').replace(/\n  boot\(\);\n\}\)\(\);\s*$/, `
-  globalThis.__t = { get state(){return state}, set state(v){state=v}, save, pushNow, pull, get pending(){return pending}, loadAccountData, matches, board, renderGroup, renderHome, normalizeGroup, mergeGroup, get app(){return app} };
+  globalThis.__t = { get state(){return state}, set state(v){state=v}, save, pushNow, pull, get pending(){return pending}, loadAccountData, matches, board, renderGroup, renderHome, normalizeGroup, mergeGroup, get app(){return app}, get online(){return online}, authErrorMessage, leaderIds, rankOf, gameLabel, mergeImport, withTyped, removedWithGames, MAX_PLAYERS, submitAuth };
   boot();
 })();`);
 if (!src.includes('__t')) throw new Error('inject failed');
@@ -229,4 +229,100 @@ test('match rosters follow the moment a player joined, and same-day games keep t
   assert.deepEqual(m.done[0].winners, ['d']);
   t.renderGroup(left);
   assert.doesNotMatch(t.app.innerHTML, /join(s)? from match/);
+});
+
+test('a new person: plain sign-in errors, ties, readable history rows, imports that keep other groups', async () => {
+  const env = makeEnv(); const t = await boot(env);
+
+  // A dropped connection or timeout reads as a connection problem, not "Failed to fetch".
+  assert.match(t.authErrorMessage(new TypeError('Failed to fetch'), 'login'), /Can't reach the server/);
+  assert.match(t.authErrorMessage(Object.assign(new Error('Wrong email or password.'), { status: 401, fromServer: true }), 'login'), /New here\? Tap Sign up/);
+  assert.equal(t.authErrorMessage(Object.assign(new Error('Password must be at least 8 characters.'), { status: 400, fromServer: true }), 'signup'), 'Password must be at least 8 characters.');
+  assert.match(t.authErrorMessage(Object.assign(new Error('Request failed (502)'), { status: 502 }), 'login'), /server had a problem \(502\)/);
+
+  // A tie for the lowest total: both lead, both rank 1.
+  const grp = { ...group([{ id: 'g1', date: '2026-12-22', gameType: 'uno', scores: { p1: 0, p2: 0 } }]),
+    players: [{ id: 'p1', name: 'A' }, { id: 'p2', name: 'B' }, { id: 'p3', name: 'C' }] };
+  grp.games[0].scores.p3 = 12;
+  const rows = t.board(grp).rows;
+  assert.deepEqual(t.leaderIds(rows).sort(), ['p1', 'p2']);
+  assert.deepEqual(rows.map((_, i) => t.rankOf(rows, i)), [1, 1, 3]);
+  t.state.groups = [grp]; t.renderGroup(grp);
+  assert.equal((t.app.innerHTML.match(/class="crown"/g) || []).length, 2, 'both tied leaders get the crown');
+  t.renderHome();
+  assert.match(t.app.innerHTML, /A &amp; B lead · 0/);
+
+  // A history row tells a screen reader what game it is.
+  assert.match(t.gameLabel(grp, grp.games[0]), /^Edit game from .+: A 0, B 0, C 12$/);
+  t.renderGroup(grp);
+  assert.match(t.app.innerHTML, /aria-label="Edit game from [^"]*: A 0, B 0, C 12"/);
+
+  // Importing a backup restores its groups and leaves the rest, unsynced ones included.
+  const other = { ...group([]), id: 'local-only', name: 'Not synced yet' };
+  const old = { ...group([game('x')]), name: 'Old copy' };
+  const merged = t.mergeImport({ version: 2, groups: [{ ...group([game('x'), game('y')]) }, other] }, { groups: [old] });
+  assert.deepEqual(merged.groups.map((g) => g.id).sort(), ['g1', 'local-only']);
+  assert.equal(merged.groups.find((g) => g.id === 'g1').name, 'Old copy');
+
+  // A typed name counts as added; past the server's 20 there's no room.
+  assert.deepEqual(t.withTyped(['A'], '  Bea  '), ['A', 'Bea']);
+  assert.deepEqual(t.withTyped(['A'], '   '), ['A']);
+  assert.equal(t.withTyped(Array.from({ length: t.MAX_PLAYERS }, (_, i) => 'P' + i), 'One more'), null);
+  assert.equal(t.withTyped([], 'x'.repeat(200))[0].length, 80);
+
+  // Removing a player who has played warns first; one added today with no games yet doesn't.
+  const withNew = { ...grp, players: [...grp.players, { id: 'p4', name: 'D', since: '2026-12-23', sinceAt: Date.now() + 1000 }] };
+  assert.deepEqual(t.removedWithGames(withNew, withNew.players.filter((p) => p.id !== 'p3')).map((p) => p.id), ['p3']);
+  assert.deepEqual(t.removedWithGames(withNew, withNew.players.filter((p) => p.id !== 'p4')), []);
+});
+
+test('a browser that drops the sign-in cookie hears why, also with unsynced edits; one sign-in at a time', async () => {
+  const env = makeEnv(); const t = await boot(env);
+  // An edit not yet synced: the post-login load goes through pushNow, which handles a 401 itself.
+  t.state.groups = [group([game('x')])]; t.save(t.state);
+  assert.equal(t.pending, true);
+  let logins = 0, releaseLogin;
+  const loginGate = new Promise((r) => { releaseLogin = r; });
+  env.ctx.fetch = async (path) => {
+    if (path === '/api/auth/login') { logins++; await loginGate; return { ok: true, status: 200, json: async () => ({ email: 'a@b.co' }) }; }
+    return { ok: false, status: 401, json: async () => ({ error: 'Not signed in' }) };
+  };
+  const field = (value) => ({ value, focus() {} });
+  t.app.querySelector = (sel) => (sel === '[data-email]' ? field('a@b.co') : sel === '[data-password]' ? field('secret-pass') : null);
+  const first = t.submitAuth();
+  await tick();
+  await t.submitAuth(); // Enter again while the first is still out: ignored
+  releaseLogin();
+  await first;
+  assert.equal(logins, 1, 'only one sign-in sent');
+  assert.match(t.app.innerHTML, /didn&#39;t keep the sign-in/);
+  assert.doesNotMatch(t.app.innerHTML, /session expired/);
+  // Still busy through the post-login load: a second press during it sends nothing.
+  let releaseLoad;
+  const loadGate = new Promise((r) => { releaseLoad = r; });
+  env.ctx.fetch = async (path) => {
+    if (path === '/api/auth/login') { logins++; return { ok: true, status: 200, json: async () => ({ email: 'a@b.co' }) }; }
+    await loadGate;
+    return { ok: false, status: 401, json: async () => ({ error: 'Not signed in' }) };
+  };
+  const again = t.submitAuth();
+  for (let i = 0; i < 5; i++) await tick();
+  await t.submitAuth();
+  releaseLoad();
+  await again;
+  assert.equal(logins, 2, 'no extra sign-in while the account was loading');
+  assert.match(t.app.innerHTML, /didn&#39;t keep the sign-in/);
+});
+
+test('opening the app with no connection shows the offline banner', async () => {
+  const env = makeEnv();
+  const appended = [];
+  env.ctx.fetch = async () => { throw new TypeError('Load failed'); };
+  env.ctx.navigator.onLine = false;
+  env.ctx.document.getElementById = (id) => (id === 'net-banner' ? appended.find((b) => b.id === id) || null : el());
+  env.ctx.document.body = Object.assign(el(), { appendChild: (n) => { appended.push(n); return n; } });
+  const t = await boot(env);
+  assert.equal(t.online, false);
+  assert.equal(appended.filter((n) => n.id === 'net-banner').length, 1, 'banner added');
+  assert.match(appended.find((n) => n.id === 'net-banner').textContent, /Offline/);
 });
