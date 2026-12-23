@@ -3,7 +3,7 @@ const fs = require('fs'), vm = require('vm'), assert = require('assert'), path =
 // The server's own guard, so the fake server below treats a push without `sitOut: true` as api/groups.js does.
 const validate = import(require('url').pathToFileURL(path.join(__dirname, '..', 'api', '_lib', 'validate.js')).href);
 const src = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8').replace(/\n  boot\(\);\n\}\)\(\);\s*$/, `
-  globalThis.__t = { get state(){return state}, set state(v){state=v}, save, importBackup, signOutLocal, pushNow, pull, get pending(){return pending}, loadAccountData, matches, board, renderGroup, renderHome, normalizeGroup, mergeGroup, get app(){return app}, get online(){return online}, authErrorMessage, leaderIds, rankOf, gameLabel, mergeImport, withTyped, removedWithGames, MAX_PLAYERS, submitAuth, standings, gameSheet, removalNote, cssStr };
+  globalThis.__t = { get state(){return state}, set state(v){state=v}, save, importBackup, signOutLocal, pushNow, pull, get pending(){return pending}, loadAccountData, matches, board, renderGroup, renderHome, normalizeGroup, mergeGroup, get app(){return app}, get online(){return online}, authErrorMessage, leaderIds, rankOf, gameLabel, mergeImport, withTyped, removedWithGames, MAX_PLAYERS, submitAuth, standings, gameSheet, removalNote, cssStr, rivalry, rivalPair, rivalryHash, renderRivalry, render };
   boot();
 })();`);
 if (!src.includes('__t')) throw new Error('inject failed');
@@ -62,6 +62,7 @@ function makeEnv(shared) {
       return { ok: false, status: 404, json: async () => ({}) };
     },
   };
+  ctx.history = { replaceState(_s, _t, hash) { ctx.location.hash = hash; } };
   ctx.window = { addEventListener(t, f){ (listeners['w'+t] ||= []).push(f); }, scrollTo(){}, location: ctx.location };
   ctx.globalThis = ctx;
   return { ctx, store, server, listeners, timers, async runTimers() { for (const t of timers.splice(0)) if (t.f) await t.f(); } };
@@ -843,4 +844,110 @@ test('restoring a backup from the old app pushes through the guard', async () =>
   assert.equal(env.server.groups[0].name, 'Restored');
   assert.equal(xScores(env.server.groups).p3, null, 'the sat-out mark survives the import');
   assert.equal(env.store['unodostres.sitoutCache'], '1', 'and the reply rebuilds the cache');
+});
+
+test('rivalry: compares only games both played, by the lower score, and agrees with the leaderboard', async () => {
+  const env = makeEnv(); const t = await boot(env);
+  const g = (id, day, scores) => ({ id, date: `2026-12-${day}`, gameType: 'uno', scores });
+  const players = [{ id: 'a', name: 'Ann' }, { id: 'b', name: 'Bo' }, { id: 'c', name: 'Cy', since: '2026-12-03' }];
+  const grp = t.normalizeGroup({ id: 'g', name: 'G', target: null, members: [], players, games: [
+    g('1', '01', { a: 0, b: 30 }),            // before Cy joined
+    g('2', '03', { a: 20, b: 25, c: 0 }),     // Cy wins it, Ann is ahead of Bo
+    g('3', '04', { a: 10, b: null, c: 0 }),   // Bo sat out
+    g('4', '05', { a: 15, b: 15, c: 0 }),     // Ann and Bo tie
+    g('5', '06', { a: 40, b: 0, c: 12 }),
+    g('6', '07', { a: 9, b: 0, c: 12 }),
+  ] });
+  const [a, b, c] = grp.players;
+  const r = t.rivalry(grp, a, b);
+  assert.deepEqual(r.games.map((x) => x.id), ['1', '2', '4', '5', '6'], 'the game Bo sat out is not compared');
+  assert.deepEqual([r.a.ahead, r.b.ahead, r.ties, r.sat], [2, 2, 1, 1]);
+  assert.deepEqual([r.a.points, r.b.points], [84, 70], 'no sit-out charge in the points');
+  assert.deepEqual([r.a.best, r.b.best, r.a.longest, r.b.longest], [30, 40, 2, 2]);
+  assert.deepEqual([r.run.id, r.run.n], ['b', 2]);
+  assert.deepEqual([r.a.wins, r.b.wins], [1, 2], 'Cy won game 2, so Ann being ahead of Bo is not a game won');
+
+  // Swapping the sides swaps the figures and nothing else.
+  const s = t.rivalry(grp, b, a);
+  assert.deepEqual([s.a, s.b, s.ties, s.run], [r.b, r.a, r.ties, r.run]);
+
+  // Games before Cy joined are neither compared nor called sat out.
+  const late = t.rivalry(grp, a, c);
+  assert.deepEqual(late.games.map((x) => x.id), ['2', '3', '4', '5', '6']);
+  assert.equal(late.sat, 0);
+
+  // Two players only: ahead plus ties is the leaderboard's games won, and matches won is its count.
+  const two = t.normalizeGroup({ ...grp, players: players.slice(0, 2), target: 40 });
+  const v = t.rivalry(two, a, b);
+  const won = Object.fromEntries(t.standings({ ...two, games: v.games }).map((x) => [x.id, x.wins]));
+  assert.deepEqual([v.a.ahead + v.ties, v.b.ahead + v.ties], [won.a, won.b]);
+  const m = t.matches(two);
+  assert.ok(m.done.length >= 2);
+  assert.equal(v.matches, m.done.length);
+  assert.deepEqual([v.a.matches, v.b.matches], [m.matchWins.a || 0, m.matchWins.b || 0]);
+
+  // A match a late player wasn't in doesn't count for a pair with them.
+  const three = t.normalizeGroup({ ...grp, target: 45 });
+  const done = t.matches(three).done;
+  assert.equal(done[0].rows.some((x) => x.id === 'c'), false);
+  assert.equal(t.rivalry(three, a, c).matches, done.filter((x) => x.rows.some((y) => y.id === 'c')).length);
+  assert.ok(t.rivalry(three, a, b).matches > t.rivalry(three, a, c).matches);
+});
+
+test('rivalry page: reached from the board, any pair, and plain about few or no games together', async () => {
+  const env = makeEnv(); const t = await boot(env);
+  const g = (id, scores) => ({ id, date: '2026-12-01', gameType: 'uno', scores });
+  const players = [{ id: 'a', name: 'Ann' }, { id: 'b', name: '<b>Bo</b>' }, { id: 'c', name: 'Cy' }, { id: 'd', name: 'Di', since: '2026-12-02' }];
+  const grp = t.normalizeGroup({ id: 'g/1', name: 'G', target: null, members: [], players,
+    games: [g('1', { a: 0, b: 30, c: null }), g('2', { a: 5, b: 0, c: null })] });
+  t.state.groups = [grp];
+  const show = (hash) => { env.ctx.location.hash = hash; t.render(); return t.app.innerHTML; };
+
+  assert.match(show('#/g/g%2F1'), /data-go="#\/g\/g%2F1\/vs"/, 'the board links to it');
+  assert.match(show('#/g/g%2F1'), /History · 2 games/, 'an id with an encoded slash still opens its group');
+  // With no pair in the address, the top two who have played each other.
+  assert.deepEqual(t.rivalPair(grp, null, null).map((p) => p.id), ['a', 'b']);
+  let html = show('#/g/g%2F1/vs');
+  assert.match(html, />Rivalry</);
+  assert.match(html, /All square/);
+  assert.doesNotMatch(html, /<b>Bo<\/b>/, 'names are escaped');
+  assert.match(html, /<option value="a" selected>Ann</);
+  assert.doesNotMatch(html, /came out ahead in the last/, 'one game is not a run');
+  assert.doesNotMatch(html, /Matches won/, 'no matches without a game-over score');
+
+  // The pair goes into the address, so a sync that reorders the board doesn't change who's shown.
+  assert.equal(env.ctx.location.hash, t.rivalryHash('g/1', 'a', 'b'));
+  t.state.groups = [t.normalizeGroup({ ...grp, games: [...grp.games, g('3', { a: 90, b: 95, c: 0 })] })];
+  assert.deepEqual(t.board(t.state.groups[0]).rows.map((r) => r.id).slice(0, 2), ['d', 'c']);
+  t.render({ scroll: false });
+  assert.match(t.app.innerHTML, /<option value="a" selected>Ann<[\s\S]*<option value="b" selected>/);
+  assert.match(t.app.innerHTML, /<option value="b" disabled>/, 'the other side cannot be picked twice');
+  t.state.groups = [grp];
+
+  html = show(t.rivalryHash('g/1', 'a', 'c'));
+  assert.match(html, /Ann and Cy haven't played the same game yet/);
+  assert.match(html, /2 games left out because one or both of them sat out/);
+  assert.match(show(t.rivalryHash('g/1', 'a', 'd')), /starts with the next game they both play/);
+  // A pair that's gone, or the same player twice, falls back rather than failing.
+  for (const [x, y] of [['a', 'gone'], ['a', 'a']]) assert.deepEqual(t.rivalPair(grp, x, y).map((p) => p.id), ['a', 'b']);
+
+  // Two players: names, not pickers. One game, and a long history that lists its newest ten.
+  const two = t.normalizeGroup({ ...grp, id: 'g2', players: players.slice(0, 2), games: [g('1', { a: 0, b: 30 })] });
+  t.state.groups = [two];
+  html = show('#/g/g2/vs');
+  assert.doesNotMatch(html, /<select/);
+  assert.match(html, /Ann leads by 1</);
+  assert.match(html, /From the one game they both played/);
+  assert.doesNotMatch(html, /Games won in the group/);
+  t.state.groups = [t.normalizeGroup({ ...two, games: Array.from({ length: 12 }, (_, i) => ({ ...g('n' + i, { a: 0, b: i + 1 }), at: i + 1 })) })];
+  html = show('#/g/g2/vs');
+  assert.equal((html.match(/class="game-row still"/g) || []).length, 10);
+  assert.match(html, /Last 10 games together/);
+  assert.match(html, /Ann came out ahead in the last 12\./);
+  assert.ok(html.indexOf('>12</span>') < html.indexOf('>11</span>'), 'newest first');
+
+  // No games: the board has nothing to link to, and the address still opens.
+  t.state.groups = [{ ...two, games: [] }];
+  assert.doesNotMatch(show('#/g/g2'), /\/vs/);
+  assert.match(show('#/g/g2/vs'), /haven't played the same game yet/);
 });

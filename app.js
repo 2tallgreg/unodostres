@@ -847,6 +847,67 @@
     return rows.findIndex((r) => r.total === rows[i].total) + 1;
   }
 
+  // How two players of a group stack up, from the games they both played: a game either of them
+  // sat out, or that came before one of them joined, has no pair of scores to compare. In each
+  // game the lower of the two scores comes out ahead, whoever else was playing. `wins` and
+  // `matches` are the leaderboard's own idea of winning, against everyone in the group, counted
+  // over the games they both played and the finished matches they were both in.
+  function rivalry(group, a, b) {
+    const games = group.games.filter((game) => scoreOf(a, game) !== null && scoreOf(b, game) !== null);
+    const sat = group.games.filter(
+      (game) => playedIn(a, game) && playedIn(b, game) && (satOut(a, game) || satOut(b, game))
+    ).length;
+    const side = (p) => ({ id: p.id, name: p.name, ahead: 0, points: 0, best: 0, longest: 0, wins: 0, matches: 0 });
+    const A = side(a);
+    const B = side(b);
+    let ties = 0;
+    // Who came out ahead in the latest games in a row. A tie ends the run.
+    let run = { id: null, n: 0 };
+    for (const game of games) {
+      const x = scoreOf(a, game);
+      const y = scoreOf(b, game);
+      A.points += x;
+      B.points += y;
+      if (x === y) {
+        ties += 1;
+        run = { id: null, n: 0 };
+        continue;
+      }
+      const w = x < y ? A : B;
+      w.ahead += 1;
+      w.best = Math.max(w.best, Math.abs(x - y));
+      run = { id: w.id, n: run.id === w.id ? run.n + 1 : 1 };
+      w.longest = Math.max(w.longest, run.n);
+    }
+    const wins = Object.fromEntries(standings(group, games).map((r) => [r.id, r.wins]));
+    const both = matches(group).done.filter((m) => [a, b].every((p) => m.rows.some((r) => r.id === p.id)));
+    for (const s of [A, B]) {
+      s.wins = wins[s.id] || 0;
+      s.matches = both.filter((m) => m.winners.includes(s.id)).length;
+    }
+    return { a: A, b: B, games, ties, sat, run, matches: both.length };
+  }
+
+  // The two players a rivalry page shows: the pair in the address while both are still in the
+  // group, otherwise the closest to the top of the board who have played each other.
+  function rivalPair(group, aId, bId) {
+    const byId = new Map(group.players.map((p) => [p.id, p]));
+    if (aId !== bId && byId.has(aId) && byId.has(bId)) return [byId.get(aId), byId.get(bId)];
+    const order = [...new Set([...board(group).rows.map((r) => byId.get(r.id)), ...group.players])];
+    for (let j = 1; j < order.length; j++) {
+      for (let i = 0; i < j; i++) {
+        if (group.games.some((game) => scoreOf(order[i], game) !== null && scoreOf(order[j], game) !== null)) {
+          return [order[i], order[j]];
+        }
+      }
+    }
+    return order.slice(0, 2);
+  }
+
+  function rivalryHash(groupId, aId, bId) {
+    return `#/g/${encodeURIComponent(groupId)}/vs${aId ? `/${encodeURIComponent(aId)}/${encodeURIComponent(bId)}` : ""}`;
+  }
+
   // What a screen reader hears for a row in the history: the date and every score, not only
   // "Edit this game".
   function gameLabel(group, game) {
@@ -881,6 +942,12 @@
 
   function route() {
     const hash = location.hash || "#/";
+    // Ids are encoded in the address, so a slash only ever separates its parts.
+    const vs = hash.match(/^#\/g\/([^/]+)\/vs(?:\/([^/]+)\/([^/]+))?$/);
+    if (vs) {
+      const [id, a, b] = vs.slice(1).map((v) => (v ? decodeURIComponent(v) : null));
+      return { view: "rivalry", id, a, b };
+    }
     const m = hash.match(/^#\/g\/(.+)$/);
     if (m) return { view: "group", id: decodeURIComponent(m[1]) };
     return { view: "home" };
@@ -913,13 +980,19 @@
       return;
     }
     const r = route();
-    if (r.view === "group") {
+    if (r.view === "group" || r.view === "rivalry") {
       const g = getGroup(r.id);
       if (!g) {
         go("#/");
         return;
       }
-      renderGroup(g);
+      if (r.view === "rivalry") {
+        const [a, b] = rivalPair(g, r.a, r.b);
+        // Put the pair picked for them in the address, so a sync that reorders the board while
+        // they're reading doesn't swap in other players.
+        if (a.id !== r.a || b.id !== r.b) history.replaceState(null, "", rivalryHash(g.id, a.id, b.id));
+        renderRivalry(g, a, b);
+      } else renderGroup(g);
     } else {
       renderHome();
     }
@@ -1066,6 +1139,15 @@
         <div class="target-note sat-note">Anyone who sits out gets that game's highest score.</div>`
       : "";
 
+    // The way to the rivalry page, once there's a game to compare.
+    const rivalryLink = totalGames
+      ? `
+        <div class="rivalry-link" role="button" tabindex="0" data-go="${escapeHtml(rivalryHash(g.id))}">
+          <span>${g.players.length > 2 ? "Rivalries: compare two players" : "Rivalry: see how you stack up"}</span>
+          <span class="chev" aria-hidden="true">›</span>
+        </div>`
+      : "";
+
     // History (newest first), with a line under each game that ended a match.
     const endedBy = new Map(bd.m.done.map((m, i) => [m.games[m.games.length - 1].id, { m, n: i + 1 }]));
     const games = [...g.games].reverse();
@@ -1122,7 +1204,7 @@
 
       <div class="card pad-0">
         ${lb}
-        ${targetBlock}${satNote}
+        ${targetBlock}${satNote}${rivalryLink}
       </div>
 
       <div class="row-between">
@@ -1135,6 +1217,148 @@
       <button class="fab" data-action="add-game" data-id="${escapeHtml(g.id)}">＋ Add game</button>
     `;
   }
+
+  // Two players head to head. Everything on it is worked out from the saved games each time, by
+  // the same rules as the leaderboard, so an edited game shows here as soon as it's saved.
+  const RECENT_GAMES = 10;
+
+  function renderRivalry(g, pa, pb) {
+    const r = rivalry(g, pa, pb);
+    const { a, b } = r;
+    const n = r.games.length;
+    const many = g.players.length > 2;
+    const plural = (count, word) => `${fmtNum(count)} ${word}${count === 1 ? "" : "s"}`;
+
+    const leftOut = r.sat ? `${plural(r.sat, "game")} left out because one or both of them sat out.` : "";
+
+    // With more than two players, each name is a picker. The player on the other side can't be
+    // picked twice.
+    const who = (p, other, key, label) =>
+      many
+        ? `<select class="rival-pick" data-rival="${key}" aria-label="${label}">${g.players
+            .map((x) => `<option value="${escapeHtml(x.id)}"${x.id === p.id ? " selected" : x.id === other.id ? " disabled" : ""}>${escapeHtml(x.name)}</option>`)
+            .join("")}</select>`
+        : `<div class="rival-name">${escapeHtml(p.name)}</div>`;
+
+    let body;
+    if (!n) {
+      body = `
+        <div class="empty">
+          <div class="big">🤝</div>
+          <div>${escapeHtml(a.name)} and ${escapeHtml(b.name)} haven't played the same game yet.</div>
+          <div class="hint">${leftOut || "Their rivalry starts with the next game they both play."}</div>
+        </div>`;
+    } else {
+      const lead = a.ahead === b.ahead ? null : a.ahead > b.ahead ? a : b;
+      const gap = Math.abs(a.ahead - b.ahead);
+      const headline = lead ? `${escapeHtml(lead.name)} leads by ${fmtNum(gap)}` : "All square";
+      const runner = r.run.n >= 2 ? (r.run.id === a.id ? a : b) : null;
+      const share = (count) => `${(count / n) * 100}%`;
+
+      // One line of the side-by-side table. `better` is which side the figure favors: 1, -1 or 0.
+      const row = (label, x, y, better) => `
+          <tr>
+            <td class="${better > 0 ? "better" : ""}">${x}</td>
+            <th scope="row">${label}</th>
+            <td class="${better < 0 ? "better" : ""}">${y}</td>
+          </tr>`;
+      const more = (x, y) => Math.sign(x - y);
+      const oneDecimal = (v) => Math.round(v * 10) / 10;
+      const fmtAvg = (v) => v.toLocaleString(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+      const avgA = oneDecimal(a.points / n);
+      const avgB = oneDecimal(b.points / n);
+      const orDash = (v) => (v ? fmtNum(v) : `<span aria-label="none">–</span>`);
+
+      const recent = r.games
+        .slice(-RECENT_GAMES)
+        .reverse()
+        .map((game) => {
+          const x = scoreOf(pa, game);
+          const y = scoreOf(pb, game);
+          const score = (p, v, won) =>
+            `<span class="${won ? "winner" : ""}">${escapeHtml(p.name)} <span class="pts">${fmtNum(v)}</span></span>`;
+          return `
+          <div class="game-row still">
+            <div class="game-date">${fmtDate(game.date)}<span>${escapeHtml(
+            gameType(game.gameType || g.gameType).label
+          )}${yearMark(game.date)}</span></div>
+            <div class="game-scores">${score(pa, x, x < y)}<span class="sep">·</span>${score(pb, y, y < x)}</div>
+          </div>`;
+        })
+        .join("");
+
+      body = `
+        <div class="card rival-card">
+          <div class="rival-sides">
+            <div class="rival-score a"><span class="sr-only">${escapeHtml(a.name)} came out ahead: </span>${fmtNum(a.ahead)}</div>
+            <div class="rival-score b"><span class="sr-only">${escapeHtml(b.name)} came out ahead: </span>${fmtNum(b.ahead)}</div>
+          </div>
+          <div class="rival-bar" aria-hidden="true"><span class="a" style="width:${share(a.ahead)}"></span><span class="tie" style="width:${share(
+        r.ties
+      )}"></span><span class="b" style="width:${share(b.ahead)}"></span></div>
+          <div class="rival-headline">${headline}${r.ties ? ` · ${plural(r.ties, "tie")}` : ""}</div>
+          ${
+            runner
+              ? `<div class="rival-run">${escapeHtml(runner.name)} came out ahead in the last ${fmtNum(r.run.n)}.</div>`
+              : ""
+          }
+          <div class="hint">From the ${n === 1 ? "one game" : `${fmtNum(n)} games`} they both played. The lower of their two scores comes out ahead.${leftOut ? ` ${leftOut}` : ""}</div>
+        </div>
+
+        <h2 class="section-label">Side by side</h2>
+        <div class="card pad-0">
+          <table class="rival-table">
+            <thead><tr><th scope="col">${escapeHtml(a.name)}</th><td></td><th scope="col">${escapeHtml(b.name)}</th></tr></thead>
+            <tbody>
+              ${row("Average points a game", fmtAvg(avgA), fmtAvg(avgB), more(avgB, avgA))}
+              ${row("Biggest winning gap", orDash(a.best), orDash(b.best), more(a.best, b.best))}
+              ${row("Most in a row", orDash(a.longest), orDash(b.longest), more(a.longest, b.longest))}
+              ${many ? row("Games won in the group", fmtNum(a.wins), fmtNum(b.wins), more(a.wins, b.wins)) : ""}
+              ${
+                r.matches
+                  ? row(`Matches won, of ${fmtNum(r.matches)}`, fmtNum(a.matches), fmtNum(b.matches), more(a.matches, b.matches))
+                  : ""
+              }
+            </tbody>
+          </table>
+        </div>
+
+        <h2 class="section-label">${n > RECENT_GAMES ? `Last ${RECENT_GAMES} games together` : "Games together"}</h2>
+        <div class="card pad-0">${recent}</div>`;
+    }
+
+    // Picking a player, or a sync, redraws the page: a picker that had focus keeps it.
+    const focused = document.activeElement && document.activeElement.dataset && document.activeElement.dataset.rival;
+    app.innerHTML = `
+      <div class="topbar">
+        <button class="icon-btn" data-go="#/g/${encodeURIComponent(g.id)}" aria-label="Back to ${escapeHtml(g.name)}">‹</button>
+        <div class="title-wrap">
+          <h1 class="title">Rivalry</h1>
+          <div class="title-sub">${escapeHtml(g.name)}</div>
+        </div>
+      </div>
+      <div class="rival-sides rival-names">
+        ${who(pa, pb, "a", "First player")}
+        <span class="rival-vs">vs</span>
+        ${who(pb, pa, "b", "Second player")}
+      </div>
+      ${body}
+    `;
+    const again = focused && app.querySelector(`[data-rival="${focused}"]`);
+    if (again) again.focus({ preventScroll: true });
+  }
+
+  document.addEventListener("change", (e) => {
+    const pick = e.target.closest && e.target.closest("[data-rival]");
+    if (!pick) return;
+    const g = getGroup(route().id);
+    if (!g) return;
+    const picked = (key) => app.querySelector(`[data-rival="${key}"]`).value;
+    // Replaces the address rather than adding to it, so Back leaves the page instead of stepping
+    // through every pair looked at.
+    history.replaceState(null, "", rivalryHash(g.id, picked("a"), picked("b")));
+    render({ scroll: false });
+  });
 
   /* ---------------- Modal / sheet ---------------- */
 

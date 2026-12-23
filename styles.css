@@ -70,6 +70,7 @@ html, body {
   font-size: 13px;
   font-weight: 650;
   margin-top: 1px;
+  overflow-wrap: anywhere;
 }
 .topbar .title .accent { color: var(--accent); }
 
@@ -636,3 +637,70 @@ input[type="number"] { font-variant-numeric: tabular-nums; }
 .game-scores .sat-out .pts { font-style: italic; }
 /* The board's one-line note on how sitting out scores, with room above it after the rows. */
 .lb-row + .sat-note { padding-top: 12px; }
+
+/* ---------- Rivalry (two players head to head) ---------- */
+.rivalry-link {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 48px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--border);
+  color: var(--accent);
+  font-weight: 700;
+  font-size: 15px;
+  cursor: pointer;
+}
+.rivalry-link:active { background: var(--surface-2); }
+.rivalry-link .chev { color: var(--muted); font-size: 20px; }
+.rivalry-link:focus-visible { outline-offset: -3px; }
+
+.rival-sides { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.rival-names { margin-bottom: 14px; }
+.rival-name, .rival-pick { flex: 1 1 0; min-width: 0; font-size: 18px; font-weight: 750; }
+.rival-name { text-align: center; overflow-wrap: anywhere; }
+.rival-vs { flex: 0 0 auto; color: var(--muted); font-family: var(--font-display); font-style: italic; font-weight: 900; }
+.rival-pick {
+  min-height: 48px;
+  padding: 0 10px;
+  background: var(--surface-2);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-family: inherit;
+  text-overflow: ellipsis;
+}
+.rival-pick:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+.rival-card { text-align: center; }
+.rival-score {
+  flex: 1 1 0;
+  font-family: var(--font-display);
+  font-weight: 900;
+  font-size: 56px;
+  line-height: 1.05;
+  font-variant-numeric: tabular-nums;
+}
+.rival-score.a { color: var(--red); }
+.rival-score.b { color: var(--blue); }
+.rival-bar { display: flex; height: 8px; margin: 10px 0 14px; border-radius: 8px; overflow: hidden; background: var(--surface-3); }
+.rival-bar .a { background: var(--red); }
+.rival-bar .b { background: var(--blue); }
+.rival-headline { font-size: 18px; font-weight: 750; overflow-wrap: anywhere; }
+.rival-run { margin-top: 2px; color: var(--accent); font-size: 15px; font-weight: 650; overflow-wrap: anywhere; }
+
+.rival-table { width: 100%; table-layout: fixed; border-collapse: collapse; text-align: center; }
+.rival-table td, .rival-table th { padding: 12px 8px; }
+.rival-table tr > :nth-child(2) { width: 46%; }
+.rival-table tbody tr { border-top: 1px solid var(--border); }
+.rival-table tbody td { font-size: 18px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.rival-table tbody td.better { color: var(--accent); font-weight: 800; }
+.rival-table tbody th { color: var(--muted); font-size: 14px; font-weight: 600; }
+.rival-table thead th { font-size: 14px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rival-card .hint { margin-top: 10px; }
+/* The last leaderboard row already draws the line above the link. */
+.lb-row + .rivalry-link { border-top: none; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+/* A game shown for reading only; editing stays in the group's history. */
+.game-row.still { cursor: default; }
+.game-row.still:active { background: none; }
